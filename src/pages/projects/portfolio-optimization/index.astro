@@ -1,0 +1,206 @@
+---
+import ProjectLayout from '../../../layouts/ProjectLayout.astro';
+import { projects } from '../../../data/projects';
+import pf from '../../../data/mse245a/portfolio.json';
+
+const project = projects.find((p) => p.slug === 'portfolio-optimization')!;
+
+const toc: [string, string][] = [
+  ['problem', 'The problem'], ['approach', 'How I did it'], ['frontier', 'The efficient frontier'],
+  ['capm', 'Testing the CAPM'], ['holdout', 'Out of sample'], ['recommendation', 'Recommendation'],
+  ['formulas', 'Key formulas'], ['skills', 'Skills'],
+];
+
+const pct = (x: number, d = 1) => `${(x * 100).toFixed(d)}%`;
+const signed = (x: number, d = 1) => `${x < 0 ? '−' : '+'}${Math.abs(x * 100).toFixed(d)}%`;
+const SECTORS = ['XOI', 'XCI', 'XBD', 'BTK'] as const;
+const NAMES: Record<string, string> = { GSPC: 'S&P 500 (market)', XOI: 'Oil & gas (XOI)', XCI: 'Computers (XCI)', XBD: 'Broker-dealers (XBD)', BTK: 'Biotech (BTK)' };
+const market = pf.assets.find((a) => a.id === 'GSPC')!;
+const capm = pf.assets.map((a) => {
+  const pred = pf.rf + a.beta * (market.r - pf.rf);
+  return { ...a, pred, alpha: a.r - pred };
+});
+const sharpe = (r: number, sd: number) => (r - pf.rf) / sd;
+const tanSharpe = sharpe(pf.tangency.r, pf.tangency.sd);
+const mktSharpe = sharpe(market.r, market.sd);
+const H = pf.holdout;
+const eq = pf.equalFund;
+const each = eq.share / 4;
+
+const skills = [
+  'Return and risk estimation', 'Covariance and correlation matrices', 'Matrix algebra', 'Mean-variance optimization',
+  'Efficient frontier', 'Capital allocation line', 'CAPM and alpha', 'Out-of-sample backtesting',
+  'Standard errors', 'Spreadsheet modeling', 'Investment recommendation',
+];
+const fns = ['SUMPRODUCT', 'MINVERSE', 'COVARIANCE.S', 'CORREL', 'STDEV.S', 'VAR.S', 'INDEX', 'SQRT', 'AVERAGE'];
+---
+<ProjectLayout project={project} lede="An optimizer can always find the best portfolio for the past. The real question is whether those weights still hold up when the future arrives." toc={toc}>
+  <Fragment slot="meta">
+    <span><b>Solo project</b></span>
+    <span><b>Tools</b> Spreadsheet modeling</span>
+    <span><b>Data</b> Weekly index prices, 1995–2025</span>
+  </Fragment>
+
+  <section id="problem">
+    <h2>The problem</h2>
+    <p>As the manager of a fund that may only hold four sector indices, oil and gas (XOI), computers (XCI), broker-dealers (XBD) and biotech (BTK), plus a risk-free asset paying 4%, I was asked to reach an 8% expected annual return with as little risk as possible. The S&P 500 serves as the market.</p>
+    <p>The data are weekly prices from 1995 to August 2025. I used 1995–2020 ({pf.n.toLocaleString('en-US')} weekly returns) to build the portfolio and kept 2021 to August 2025 ({pf.T} weeks) aside to test it, as if it were the future.</p>
+  </section>
+
+  <section id="approach">
+    <h2>How I did it</h2>
+    <ol class="steps">
+      <li><b>Estimate the inputs.</b> From weekly returns I computed each index’s annual mean, volatility, the standard error of its mean, the covariance and correlation matrices, and each sector’s beta against the market.</li>
+      <li><b>Build the Markowitz portfolios.</b> I derived the minimum-variance and tangency (highest Sharpe ratio) portfolios in closed form using matrix inversion, traced the efficient frontier, and found the 8% allocation both with and without the risk-free asset.</li>
+      <li><b>Test the CAPM.</b> I compared each sector’s realized return with the return its beta predicts, to measure its alpha.</li>
+      <li><b>Check out of sample.</b> I froze the end-2020 weights and ran them through 2021–2025 against two simple benchmarks: equal weights (1/N) and the S&P 500. I also computed the standard error of the Sharpe ratio to separate skill from luck.</li>
+      <li><b>Recommend an allocation.</b> I weighed the optimizer’s promise against its real-world result and wrote a decision memo for the board.</li>
+    </ol>
+  </section>
+
+  <section id="frontier">
+    <h2>The efficient frontier</h2>
+    <p>On 1995–2020 data, the tangency portfolio reaches a Sharpe ratio of {tanSharpe.toFixed(2)}, about double the market’s {mktSharpe.toFixed(2)}. Mixing it with the risk-free asset hits 8% at {pct(pf.target8.withRf.sd)} volatility, against {pct(pf.target8.riskyOnly.sd)} with the four sectors alone.</p>
+    <figure class="chart" id="frontier-fig">
+      <ul class="legend">
+        <li><i style="color:var(--accent)"></i>Efficient frontier</li>
+        <li><i class="dash" style="color:var(--accent)"></i>Inefficient branch</li>
+        <li><i class="dash" style="color:var(--second)"></i>Capital allocation line</li>
+        <li><i class="dot" style="color:var(--muted)"></i>Sectors and market</li>
+      </ul>
+      <svg id="frontier-svg" viewBox="0 0 720 400" role="img" aria-label="Efficient frontier of the four sectors with the capital allocation line, the sectors, the market, and the two 8% allocations"></svg>
+      <div class="tip" id="frontier-tip" hidden></div>
+      <figcaption>Annualized, estimated on 1995–2020 weekly returns. Hover a point for details.</figcaption>
+    </figure>
+    <p>But the tangency weights are extreme: {signed(pf.tangency.w[3], 0)} in biotech and {signed(pf.tangency.w[0], 0)} (a short position) in oil. Because the sectors are correlated, small differences in estimated means turn into large long-short bets.</p>
+  </section>
+
+  <section id="capm">
+    <h2>Testing the CAPM</h2>
+    <p>If the CAPM held, each sector’s return would sit on the line set by its beta. Three sectors beat their prediction and one fell short.</p>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>Index</th><th>Beta</th><th>Realized return</th><th>CAPM prediction</th><th>Alpha</th></tr></thead>
+        <tbody>
+          {capm.map((a) => (
+            <tr class:list={{ hl: a.id === 'BTK' }}><td>{NAMES[a.id]}</td><td>{a.beta.toFixed(2)}</td><td>{pct(a.r)}</td><td>{pct(a.pred)}</td><td>{a.id === 'GSPC' ? '0.0%' : signed(a.alpha)}</td></tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+    <p>These alphas come from the same noisy mean estimates: with standard errors of about 5–6% a year, they are not proof of lasting outperformance.</p>
+  </section>
+
+  <section id="holdout">
+    <h2>Out of sample</h2>
+    <p>With its weights frozen at the end of 2020, the optimized portfolio finished last of the three.</p>
+    <figure class="chart" id="growth-fig">
+      <ul class="legend">
+        <li><i style="color:var(--accent)"></i>Optimized (tangency) weights</li>
+        <li><i style="color:var(--second)"></i>Equal weights (1/N)</li>
+        <li><i class="dash" style="color:var(--muted)"></i>S&amp;P 500</li>
+      </ul>
+      <svg id="growth-svg" viewBox="0 0 720 340" role="img" aria-label="Growth of one dollar from January 2021 to August 2025 for the optimized portfolio, equal weights and the S&P 500"></svg>
+      <div class="tip" id="growth-tip" hidden></div>
+      <figcaption>Growth of $1, rebalanced weekly. Hover the chart to read any week.</figcaption>
+    </figure>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>2021 – Aug 2025</th><th>Annual return</th><th>Volatility</th><th>Sharpe ratio</th><th>$1 grew to</th></tr></thead>
+        <tbody>
+          <tr><td>Optimized weights</td><td>{pct(H.tangency.ret)}</td><td>{pct(H.tangency.vol)}</td><td>{H.tangency.sharpe.toFixed(2)}</td><td>${H.tangency.growth.toFixed(2)}</td></tr>
+          <tr><td>Equal weights (1/N)</td><td>{pct(H.equal.ret)}</td><td>{pct(H.equal.vol)}</td><td>{H.equal.sharpe.toFixed(2)}</td><td>${H.equal.growth.toFixed(2)}</td></tr>
+          <tr><td>S&amp;P 500</td><td>{pct(H.market.ret)}</td><td>{pct(H.market.vol)}</td><td>{H.market.sharpe.toFixed(2)}</td><td>${H.market.growth.toFixed(2)}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The optimizer promised {pct(pf.tangency.r)} a year at {pct(pf.tangency.sd)} volatility and delivered {pct(H.tangency.ret)} at {pct(H.tangency.vol)}. Its biggest bets reversed: biotech, its largest long, returned {pct(pf.sectorHoldout.BTK)} a year, while oil, its short, returned {pct(pf.sectorHoldout.XOI)}.</p>
+    <p class="takeaway"><b>Skill or luck?</b> The out-of-sample Sharpe ratio has a standard error of about 0.46, so five years cannot tell skill from luck in either direction. The lesson is about estimation error: mean returns are too imprecise for the optimizer to trust them as it does.</p>
+  </section>
+
+  <section id="recommendation">
+    <h2>Recommendation</h2>
+    <p>I recommended holding the four sectors in equal weights, which needs no estimate of mean returns, and adding the risk-free asset to reach the 8% target.</p>
+    <div class="alloc" role="img" aria-label={`${pct(each)} in each sector and ${pct(1 - eq.share)} in the risk-free asset`}>
+      {SECTORS.map((s) => <span style={`flex:${each}`}><b>{s}</b>{pct(each)}</span>)}
+      <span class="cash" style={`flex:${1 - eq.share}`}><b>Risk-free</b>{pct(1 - eq.share)}</span>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><span>Expected return</span><strong>{pct(pf.target)}</strong><em>the board’s target</em></div>
+      <div class="kpi"><span>Estimated volatility</span><strong>{pct(eq.share * eq.sd)}</strong><em>vs {pct(pf.target8.withRf.sd)} for the optimizer’s mix</em></div>
+      <div class="kpi"><span>Short positions</span><strong>None</strong><em>diversified across all four sectors</em></div>
+    </div>
+    <p>It carries slightly more estimated risk than the optimizer’s mix, a cost I accepted for not relying on imprecise means. The plan resets to equal weights each quarter and re-estimates the cash split each year.</p>
+  </section>
+
+  <section id="formulas">
+    <h2>Key formulas</h2>
+    <div class="formulas">
+      <div class="fcard">
+        <h3>Annualizing weekly data</h3>
+        <div class="f">μ = 52 · μ<sub>w</sub>, &nbsp; σ = √52 · σ<sub>w</sub>, &nbsp; Σ = 52 · Cov(r<sub>i</sub>, r<sub>j</sub>)</div>
+        <p class="why">Weekly returns are treated as independent, so means and variances scale with time.</p>
+      </div>
+      <div class="fcard">
+        <h3>Portfolio return and risk</h3>
+        <div class="f">μ<sub>p</sub> = wᵀμ, &nbsp; σ<sub>p</sub> = √(wᵀΣw)</div>
+        <p class="why">Built with matrix products of the weights and the covariance matrix.</p>
+      </div>
+      <div class="fcard">
+        <h3>Minimum-variance portfolio</h3>
+        <div class="f">w = <span class="frac"><span>Σ<sup>−1</sup>1</span><span>1ᵀΣ<sup>−1</sup>1</span></span></div>
+        <p class="why">Derived with a Lagrangian on the budget constraint wᵀ1 = 1.</p>
+      </div>
+      <div class="fcard">
+        <h3>Tangency portfolio</h3>
+        <div class="f">w = <span class="frac"><span>Σ<sup>−1</sup>(μ − r<sub>f</sub>1)</span><span>1ᵀΣ<sup>−1</sup>(μ − r<sub>f</sub>1)</span></span></div>
+        <p class="why">The risky mix with the highest Sharpe ratio, (μ<sub>p</sub> − r<sub>f</sub>) / σ<sub>p</sub>.</p>
+      </div>
+      <div class="fcard">
+        <h3>CAPM beta and alpha</h3>
+        <div class="f">β<sub>i</sub> = <span class="frac"><span>σ<sub>iM</sub></span><span>σ<sub>M</sub><sup>2</sup></span></span>, &nbsp; α<sub>i</sub> = μ<sub>i</sub> − [r<sub>f</sub> + β<sub>i</sub>(μ<sub>M</sub> − r<sub>f</sub>)]</div>
+        <p class="why">Alpha is the vertical gap from the security market line.</p>
+      </div>
+      <div class="fcard">
+        <h3>Hitting a target return</h3>
+        <div class="f">a = <span class="frac"><span>μ<sub>target</sub> − r<sub>f</sub></span><span>μ<sub>fund</sub> − r<sub>f</sub></span></span>, &nbsp; σ = a · σ<sub>fund</sub></div>
+        <p class="why">The share a goes to the risky fund and 1 − a to the risk-free asset.</p>
+      </div>
+      <div class="fcard wide">
+        <h3>Standard error of the Sharpe ratio</h3>
+        <div class="f">SE(SR) ≈ √((1 + ½ SR<sub>w</sub><sup>2</sup>) / T) · √52</div>
+        <p class="why">How far a realized Sharpe ratio over T weeks can drift from the true one by chance.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="skills">
+    <h2>Skills</h2>
+    <ul class="chips">{skills.map((s) => <li>{s}</li>)}</ul>
+    <p class="sublabel">Spreadsheet functions</p>
+    <ul class="fns">{fns.map((f) => <li>{f}</li>)}</ul>
+  </section>
+
+  <Fragment slot="data">
+    <script type="application/json" id="portfolio-data" set:html={JSON.stringify(pf)}></script>
+  </Fragment>
+</ProjectLayout>
+
+<style>
+  .alloc { display: flex; gap: 4px; margin: 16px 0 14px; height: 64px; }
+  .alloc span { display: flex; flex-direction: column; justify-content: center; padding: 0 10px; border-radius: 8px; background: rgba(var(--accent-rgb), .16); font-size: 13px; color: var(--ink-2); min-width: 0; overflow: hidden; white-space: nowrap; }
+  .alloc span b { font-size: 11.5px; letter-spacing: .06em; color: var(--accent); }
+  .alloc .cash { background: rgba(61, 90, 128, .12); }
+  .alloc .cash b { color: var(--second); }
+  /* On phones the 8.4% slices are too thin for labels, so the bar becomes a grid. */
+  @media (max-width: 560px) {
+    .alloc { flex-wrap: wrap; height: auto; }
+    .alloc span { flex: 1 1 22% !important; height: 50px; padding: 0 8px; }
+    .alloc .cash { flex-basis: 100% !important; }
+  }
+</style>
+
+<script>
+  import { initPortfolioCharts } from '../../../scripts/portfolio-charts';
+  initPortfolioCharts();
+</script>

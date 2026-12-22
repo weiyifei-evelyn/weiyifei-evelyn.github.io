@@ -1,0 +1,71 @@
+---
+// Shared frame for a project write-up: top bar, title block, the three summary
+// cards, a sticky table of contents, and links to the other projects.
+// The page passes its own sections as the default slot and its meta line as slot="meta".
+import Base from './Base.astro';
+import '../styles/project-page.css';
+import { profile } from '../data/profile';
+import { projects, type Project } from '../data/projects';
+
+interface Props {
+  project: Project;
+  lede: string;
+  toc: [string, string][]; // [section id, label]
+}
+const { project, lede, toc } = Astro.props;
+const i = projects.findIndex((p) => p.slug === project.slug);
+const next = projects.length > 1 ? projects[(i + 1) % projects.length] : null;
+---
+<Base title={`${project.title} · ${profile.name}`} description={project.blurb}>
+  <div class="progress" id="progress" aria-hidden="true"></div>
+  <header class="top">
+    <a href="/#projects">← Back to home</a>
+    <a href="/" class="nm">{profile.name}</a>
+    <span></span>
+  </header>
+
+  <main class="wrap">
+    <p class="kicker reveal">{project.kicker}</p>
+    <h1 class="reveal" style="--d:.08s">{project.title}</h1>
+    <p class="lede reveal" style="--d:.16s">{lede}</p>
+    <div class="meta reveal" style="--d:.24s"><slot name="meta" /></div>
+
+    <div class="sum">
+      <div class="reveal"><span>Question</span><p>{project.summary.question}</p></div>
+      <div class="reveal" style="--d:.1s"><span>Approach</span><p>{project.summary.approach}</p></div>
+      <div class="reveal" style="--d:.2s"><span>Answer</span><p>{project.summary.result}</p></div>
+    </div>
+
+    <div class="layout">
+      <nav class="toc" id="toc" aria-label="On this page">
+        <p>On this page</p>
+        {toc.map(([id, label]) => <a href={`#${id}`}>{label}</a>)}
+      </nav>
+
+      <article class="body">
+        <slot />
+        <div class="next">
+          <a href="/#projects">← Back to all projects</a>
+          {next && <a href={next.href}>Next project: {next.title} →</a>}
+        </div>
+      </article>
+    </div>
+  </main>
+  <slot name="data" />
+</Base>
+
+<script>
+  // Reading progress and the table-of-contents highlight.
+  const bar = document.getElementById('progress')!;
+  const links = [...document.querySelectorAll<HTMLAnchorElement>('#toc a')];
+  const sections = links.map((a) => document.querySelector<HTMLElement>(a.getAttribute('href')!)!);
+  const onScroll = () => {
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    bar.style.transform = `scaleX(${max > 0 ? window.scrollY / max : 0})`;
+    let current = 0;
+    sections.forEach((s, i) => { if (s.getBoundingClientRect().top < window.innerHeight * 0.35) current = i; });
+    links.forEach((a, i) => a.classList.toggle('on', i === current));
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+</script>

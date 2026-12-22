@@ -1,0 +1,21 @@
+---
+import { profile } from '../data/profile';
+const year = new Date().getFullYear();
+---
+<section class="contact" id="contact">
+  <h2 class="reveal">Let’s talk.</h2>
+  <p class="reveal" style="--d:.1s">Open to product and data roles in tech and finance.</p>
+  <div class="btns reveal" style="--d:.2s">
+    <a class="btn primary" href={profile.links.linkedin} target="_blank" rel="noopener">LinkedIn</a>
+    <a class="btn" href={profile.links.github} target="_blank" rel="noopener">GitHub</a>
+  </div>
+</section>
+<footer class="foot">© {year} {profile.name}</footer>
+
+<style>
+  .contact { text-align: center; padding: 140px var(--gutter) 90px; border-top: 1px solid var(--line); scroll-margin-top: 40px; }
+  h2 { font-family: var(--serif); font-weight: 400; font-size: clamp(46px, 7vw, 84px); margin: 0 0 12px; letter-spacing: -.02em; }
+  p { color: var(--muted); font-size: 17px; margin: 0 0 28px; }
+  .btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  .foot { text-align: center; font-size: 12.5px; color: var(--muted); padding: 30px 0 40px; }
+</style>

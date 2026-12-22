@@ -1,0 +1,66 @@
+---
+import { Image } from 'astro:assets';
+import { builtThings } from '../data/projects';
+// With a single site, its card spans the row: screenshot left, text right.
+const wide = builtThings.length === 1;
+---
+<section class="section" id="built">
+  <div class="inner">
+    <p class="label">Things I’ve built <small>live, outside of work</small></p>
+    <div class:list={['built', { one: wide }]}>
+      {builtThings.map((b) => (
+        <a class:list={['bcard', 'reveal', { wide }]} href={b.href} target="_blank" rel="noopener">
+          <div class="shot" aria-hidden="true">
+            <div class="win">
+              {b.shot
+                ? <Image src={b.shot} alt="" width={560} class="pic" />
+                : <><div class="wt">{b.name}</div><div class="r"></div><div class="r s"></div><div class="r"></div><div class="r s"></div></>}
+            </div>
+          </div>
+          <div class="body">
+            <p class="name">{b.name}<span class="live">● Live</span></p>
+            <p class="blurb">{b.blurb}</p>
+            <p class="tags">{b.tags.filter((t) => t !== 'Live').map((t) => <span>{t}</span>)}</p>
+            <span class="go">Visit site ↗</span>
+          </div>
+        </a>
+      ))}
+    </div>
+  </div>
+</section>
+
+<style>
+  .built { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; }
+  .bcard { border-radius: 16px; border: 1px solid var(--line); background: var(--card); overflow: hidden; display: block; transition: transform .3s, border-color .3s, opacity .8s ease var(--d, 0s); }
+  .bcard:hover { transform: translateY(-5px); border-color: var(--accent); }
+  .shot { height: 200px; background: linear-gradient(135deg, #f1e4d3, #e7c9a5); position: relative; overflow: hidden; }
+  .win { position: absolute; left: 24px; right: 24px; top: 26px; bottom: -20px; background: #fffdf9; border-radius: 10px 10px 0 0; box-shadow: 0 10px 30px rgba(120, 70, 30, .18); padding: 16px 18px; transition: transform .6s cubic-bezier(.2, .7, .2, 1); }
+  .bcard:hover .win { transform: translateY(-10px); }
+  .wt { font-family: var(--serif); font-size: 21px; }
+  .r { height: 8px; background: #efe6da; border-radius: 4px; margin-top: 10px; }
+  .r.s { width: 60%; }
+  .body { padding: 18px 20px 20px; }
+  .name { font-family: var(--serif); font-size: 23px; margin: 0; }
+  .live { font-family: var(--sans); font-size: 12px; color: #3e7b4f; border: 1px solid #cfe3d3; background: #eef6ef; border-radius: 999px; padding: 1px 8px; margin-left: 8px; vertical-align: middle; }
+  .blurb { margin: 6px 0 0; font-size: 14.5px; color: var(--ink-2); }
+  .tags { display: flex; gap: 6px; margin: 12px 0 0; }
+  .tags span { font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; color: var(--muted); }
+  .go { font-size: 13px; color: var(--accent); margin-top: 12px; display: inline-block; }
+  .pic { display: block; width: 100%; height: auto; }
+  .win:has(.pic) { padding: 0; overflow: hidden; }
+
+  /* Single site: one wide card. */
+  .built.one { grid-template-columns: 1fr; }
+  .bcard.wide { display: grid; grid-template-columns: 1fr 1fr; }
+  .wide .shot { height: auto; min-height: 280px; }
+  .wide .win { left: 50%; right: auto; width: min(320px, 78%); transform: translateX(-50%); top: 32px; }
+  .wide:hover .win { transform: translate(-50%, -10px); }
+  .wide .body { padding: 34px 36px; align-self: center; }
+  .wide .name { font-size: 28px; }
+  .wide .blurb { font-size: 15px; max-width: 44ch; }
+  @media (max-width: 860px) {
+    .built, .bcard.wide { grid-template-columns: 1fr; }
+    .wide .shot { min-height: 230px; }
+    .wide .body { padding: 20px 22px 22px; }
+  }
+</style>

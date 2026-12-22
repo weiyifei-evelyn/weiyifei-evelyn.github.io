@@ -1,0 +1,175 @@
+---
+import { Code } from 'astro:components';
+import ProjectLayout from '../../../layouts/ProjectLayout.astro';
+import { projects } from '../../../data/projects';
+import results from '../../../data/stats203/results.json';
+import markets from '../../../data/stats203/markets.json';
+import rmd from '../../../data/stats203/analysis.Rmd?raw';
+
+const project = projects.find((p) => p.slug === 'airfares')!;
+
+// Pull the named R chunks out of the R Markdown file so the page shows the real code.
+const chunks = new Map<string, string>();
+for (const m of rmd.matchAll(/```\{r ([\w-]+)[^}]*\}\r?\n([\s\S]*?)\r?\n```/g)) chunks.set(m[1], m[2].trimEnd());
+const codeGroups = [
+  { title: 'Import and clean the data', labels: ['import-dataset', 'missing-outlier', 'one-quarter'] },
+  { title: 'Derive the residual fare and the predictors', labels: ['residual-share', 'prepare-markets'] },
+  { title: 'Fit 8 candidate models and cross-validate', labels: ['candidate-models', 'nested-tests', 'final-model'] },
+  { title: 'Test the hypothesis', labels: ['hypothesis-test', 'gap-by-model', 'slopes-by-carrier'] },
+  { title: 'Diagnostics and sensitivity checks', labels: ['unusual-observations', 'sensitivity'] },
+].map((g) => {
+  const code = g.labels.map((l) => `# ---- ${l} ----\n${chunks.get(l) ?? ''}`).join('\n\n');
+  return { ...g, code, lines: code.split('\n').length };
+});
+const totalLines = rmd.split('\n').length;
+
+const f = results.final;
+const toc: [string, string][] = [
+  ['question', 'The question'], ['cleaning', 'Cleaning the data'], ['first-look', 'A first look'],
+  ['models', 'Choosing a model'], ['results', 'Results'], ['checks', 'Does it hold up?'],
+  ['limits', 'Limitations'], ['code', 'R code'],
+];
+---
+<ProjectLayout project={project} lede="When a route has a dominant airline and a cheapest airline, do the other airlines on that route price like the leader, or like the bargain?" toc={toc}>
+  <Fragment slot="meta">
+    <span><b>Tools</b> R · lm · dplyr · ggplot2</span>
+    <span><b>Data</b> U.S. DOT Consumer Airfare Report</span>
+    <a href="#code">R code ↓</a>
+  </Fragment>
+
+  <section id="question">
+    <h2>The question</h2>
+    <p>Every quarter, the U.S. Department of Transportation reports on the 1,000 busiest domestic city pairs, such as New York–Miami. For each market it gives the average fare and names two airlines: the <b>dominant carrier</b> (most passengers) and the <b>lowest-fare carrier</b> (cheapest average ticket), each with its share and fare. Every other airline on the route is lumped together. We call them the <b>residual carriers</b>.</p>
+    <p>Because the market fare is a passenger-weighted average, the residual carriers’ fare can be recovered:</p>
+    <div class="eq" role="math" aria-label="residual fare equals market fare minus dominant share times dominant fare minus lowest share times lowest fare, all divided by one minus dominant share minus lowest share">
+      <span>fare<sub>res</sub> =</span>
+      <span class="frac"><span>market fare − share<sub>dom</sub> × fare<sub>dom</sub> − share<sub>low</sub> × fare<sub>low</sub></span><span>1 − share<sub>dom</sub> − share<sub>low</sub></span></span>
+    </div>
+    <p>Holding route features fixed, does fare<sub>res</sub> rise more per extra $1 of the dominant fare or of the lowest fare? We test H<sub>0</sub>: β<sub>dom</sub> = β<sub>low</sub> against a two-sided alternative at α = 0.05. The answer matters to a new airline: if rivals track the leader, undercutting on price can win passengers; if they track the cheapest fare, they will likely match a low price, so it is better to compete on service and schedules.</p>
+  </section>
+
+  <section id="cleaning">
+    <h2>Cleaning the data</h2>
+    <p>The raw file covers 30 years of quarters. Most of the work was deciding which rows can be trusted to answer the question.</p>
+    <div class="funnel" id="funnel">
+      {results.funnel.filter((s) => s.step !== 'after_missing_and_same_carrier_filter_all_quarters').map((s, i) => (
+        <div class="fstep" style={`--d:${i * 0.25}s`} data-n={s.n}>
+          <div class="fbar" style={`--w:${(Math.log10(s.n) / Math.log10(results.funnel[0].n)) * 100}%`}><span class="fn">{s.n.toLocaleString('en-US')}</span></div>
+          <p class="fwhy">{[
+            'rows: every market, every quarter, 1996–2026',
+            'markets: keep only 2026 Q1, so each market appears once and rows are independent',
+            'markets where the dominant and lowest-fare carriers are different airlines',
+            'markets where residual airlines carry at least 5% of passengers',
+          ][i]}</p>
+        </div>
+      ))}
+    </div>
+    <p>The last cut matters because the formula divides by the residual share: near zero it explodes (three markets came out at about ±10<sup>14</sup> dollars). That leaves <b>661 markets</b> across {f.cities} cities. The eight highest residual fares are real long or premium routes, such as Aspen–New York, so they stay in. Distance and passengers are heavily skewed, so both enter on a log scale; airlines are grouped (dominant: Delta, American, United, Southwest, Alaska, Other; lowest-fare: legacy, low-cost, ultra-low-cost), and 12 indicators flag markets touching the most common cities.</p>
+  </section>
+
+  <section id="first-look">
+    <h2>A first look</h2>
+    <div class="chart-head">
+      <p>Residual fare against</p>
+      <div class="seg" role="group" aria-label="Choose the anchor fare">
+        <button type="button" class="on" data-anchor="dominant">Dominant carrier’s fare</button>
+        <button type="button" data-anchor="lowest">Lowest fare</button>
+      </div>
+    </div>
+    <figure class="chart" id="scatter-fig">
+      <svg id="scatter" viewBox="0 0 720 400" role="img" aria-label="Scatter plot of residual fare against the chosen anchor fare for 661 markets"></svg>
+      <div class="tip" id="scatter-tip" hidden></div>
+      <figcaption>Each dot is one market in 2026 Q1. Solid line: straight-line fit; dashed: residual fare equals the anchor fare. Hover a dot to see the route.</figcaption>
+    </figure>
+    <p>Taken one at a time, residual fares rise with both anchor fares at almost the same slope ($0.48 and $0.47 per $1). But these slopes mislead: the two anchor fares move together (correlation {f.anchorCorrelation.toFixed(2)}), and all three fares climb with distance. Residual fares also fall as routes get busier and differ by city and by which airlines are present, so the model has to account for all of that.</p>
+  </section>
+
+  <section id="models">
+    <h2>Choosing a model</h2>
+    <p>We built eight models, adding one group of variables at a time and keeping both anchor fares in every one. Each was scored by 10-fold cross-validation repeated 50 times on the same splits: fit on nine-tenths of the markets, measure the prediction error in dollars on the last tenth.</p>
+    <figure class="chart">
+      <div class="models" id="models-chart"></div>
+      <div class="mdetail" id="model-detail" aria-live="polite"></div>
+      <figcaption>Cross-validated prediction error (RMSE, dollars). Lower is better. Hover or tap a model for details.</figcaption>
+    </figure>
+    <p>Cross-validation and AIC both pick <b>model H</b>; BIC, which penalizes size harder, prefers G. Partial F-tests confirm that each group added after model C improves the fit. Model H gives each anchor fare its own slope for each airline group and adjusts for a curve in log distance, log passengers, both market shares, and the 12 cities. It explains {Math.round(f.r2 * 100)}% of the variation (R² = {f.r2.toFixed(2)}) with a typical error of ${f.sigma.toFixed(1)}.</p>
+  </section>
+
+  <section id="results">
+    <h2>Results</h2>
+    <p>Holding everything else fixed, a $1 higher dominant fare goes with a <b>$0.29</b> higher residual fare (95% CI 0.20 to 0.38), and a $1 higher lowest fare with a <b>$0.40</b> higher residual fare (95% CI 0.27 to 0.52). The difference, −0.11 (95% CI −0.29 to 0.08, p = 0.25), is not significant, so <b>we do not reject H<sub>0</sub></b>: there is no clear evidence that residual airlines follow one fare more than the other.</p>
+    <figure class="chart">
+      <svg id="slopes" viewBox="0 0 720 420" role="img" aria-label="Slope on each anchor fare overall and by airline group, with 95% confidence intervals"></svg>
+      <div class="tip" id="slopes-tip" hidden></div>
+      <figcaption><span class="key dom"></span>dominant fare <span class="key low"></span>lowest fare · diamonds are the overall averages, lines are 95% confidence intervals, brackets show the number of markets.</figcaption>
+    </figure>
+    <p>The averages hide the real story: <b>who is on the route</b>. Residual fares track the dominant fare closely when United dominates (0.48) but barely when Delta does (0.09), and they track the lowest fare most when the cheapest airline is ultra-low-cost (0.52). In fare levels, the residual fare sits closer to the dominant fare in {Math.round(f.closerToDominant * 100)}% of markets.</p>
+  </section>
+
+  <section id="checks">
+    <h2>Does it hold up?</h2>
+    <p>Diagnostics look healthy: no leftover curve, nearly normal residuals, and slightly wider spread only for the few markets with fitted fares above $400. No market is a Bonferroni outlier (largest jackknife residual 3.90 against a cutoff of 3.98), and the most influential market, Aspen–New York, has a Cook’s distance of just 0.14. We then repeated the test under other choices:</p>
+    <figure class="chart">
+      <svg id="gaps" viewBox="0 0 720 360" role="img" aria-label="Gap between the two slopes under eight alternative analyses"></svg>
+      <div class="tip" id="gaps-tip" hidden></div>
+      <figcaption>Dominant slope minus lowest slope, with 95% CIs. Dashed line: no gap. Highlighted rows are significant.</figcaption>
+    </figure>
+    <p>The gap stays insignificant for every modeling choice in 2026 Q1. It turns significant in 2025 Q3 and Q4, so the pattern may shift with the season, which is worth checking with more quarters.</p>
+  </section>
+
+  <section id="limits">
+    <h2>Limitations</h2>
+    <ul>
+      <li><b>How DOT labels airlines.</b> The lowest-fare carrier is chosen only among airlines with at least 10% of passengers, so a large residual airline can never be cheaper than it. This may inflate the lowest-fare slope.</li>
+      <li><b>Markets overlap.</b> 661 markets share only 88 cities, so they are not fully independent and p-values may be slightly too small. Adding 12 more city indicators hardly moves the gap (−0.13, p = 0.16).</li>
+      <li><b>Correlation, not cause.</b> Demand such as business travel can push all three fares up together, so we cannot say which airline reacts to which.</li>
+    </ul>
+    <p class="takeaway"><b>Takeaway.</b> A new entrant should look at which airlines lead and undercut a route, rather than assume rivals follow the leader or the cheapest fare.</p>
+  </section>
+
+  <section id="code">
+    <h2>R code</h2>
+    <p>The full analysis is one {totalLines}-line R Markdown file. The main steps are below, folded so they stay out of the way.</p>
+    {codeGroups.map((g) => (
+      <details class="code">
+        <summary><span class="ct">{g.title}</span><span class="cl">{g.lines} lines</span><span class="cs">code</span></summary>
+        <Code code={g.code} lang="r" theme="github-light" wrap />
+      </details>
+    ))}
+  </section>
+
+  <Fragment slot="data">
+    <script type="application/json" id="airfare-results" set:html={JSON.stringify(results)}></script>
+    <script type="application/json" id="airfare-markets" set:html={JSON.stringify(markets)}></script>
+  </Fragment>
+</ProjectLayout>
+
+<style>
+  .funnel { margin: 22px 0 26px; display: flex; flex-direction: column; gap: 12px; }
+  .fbar { height: 40px; width: var(--w); background: rgba(var(--accent-rgb), .14); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; display: flex; align-items: center; padding-left: 14px; transform-origin: left; }
+  :global(.js) .funnel .fbar { transform: scaleX(0); transition: transform 1s cubic-bezier(.2, .7, .2, 1) var(--d); }
+  :global(.js) .funnel.in .fbar { transform: none; }
+  .fstep:last-child .fbar { background: rgba(var(--accent-rgb), .3); }
+  .fn { font-family: var(--serif); font-size: 22px; font-variant-numeric: tabular-nums; }
+  .fwhy { margin: 4px 0 0 !important; font-size: 14px !important; color: var(--muted) !important; }
+  .key.dom { background: var(--accent); } .key.low { background: var(--second); margin-left: 10px; }
+  .models { display: flex; flex-direction: column; gap: 6px; }
+  .mdetail { min-height: 64px; margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: var(--soft); font-size: 14px; }
+  .mdetail :global(p) { margin: 0; font-size: 14px; }
+  .mdetail :global(.stats) { color: var(--muted); margin-top: 4px; }
+  details.code { border: 1px solid var(--line); border-radius: 10px; background: var(--card); margin: 12px 0; overflow: hidden; }
+  details.code summary { cursor: pointer; list-style: none; padding: 12px 16px; display: flex; gap: 12px; align-items: baseline; font-size: 14.5px; }
+  details.code summary::-webkit-details-marker { display: none; }
+  .ct { flex: 1; } .cl { font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+  .cs { color: var(--accent); font-size: 13px; }
+  details.code[open] .cs::before { content: 'Hide '; } details.code:not([open]) .cs::before { content: 'Show '; }
+  details.code :global(pre) { margin: 0; padding: 16px 18px; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.6; max-height: 560px; overflow: auto; background: #f6f2eb !important; }
+</style>
+
+<script>
+  import { initAirfareCharts } from '../../../scripts/airfare-charts';
+  initAirfareCharts();
+
+  const funnel = document.getElementById('funnel')!;
+  new IntersectionObserver(([e], obs) => { if (e.isIntersecting) { funnel.classList.add('in'); obs.disconnect(); } }, { threshold: 0.3 }).observe(funnel);
+</script>

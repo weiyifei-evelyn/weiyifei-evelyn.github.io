@@ -1,0 +1,82 @@
+---
+import { Image } from 'astro:assets';
+import { profile, education } from '../data/profile';
+import portrait from '../assets/portrait.jpg';
+// Split "*bridge,*" into the accented word and its trailing punctuation,
+// so only the word itself takes the accent color.
+const words = profile.about.split(/\s+/).map((w) => {
+  const text = w.replace(/\*/g, '');
+  const [, core, punct] = text.match(/^(.*?)([.,;:!?]*)$/)!;
+  return { core, punct, accent: w.startsWith('*') };
+});
+---
+<section class="section" id="about">
+  <div class="inner">
+    <p class="label">About</p>
+    <div class="about">
+      <Image src={portrait} alt={`Portrait of ${profile.name}`} width={240} height={240} class="photo reveal" />
+      <p class="hl" id="about-text">
+        {words.map((w, i) => <><span>{w.accent ? <em>{w.core}</em> : w.core}{w.punct}</span>{i < words.length - 1 ? ' ' : ''}</>)}
+      </p>
+    </div>
+    <div class="edu">
+      {education.map((e, i) => (
+        <article class:list={['ecard', 'reveal', { current: 'current' in e && e.current }]} style={`--d:${i * 0.1}s`}>
+          <p class="when">
+            {e.when}
+            {'current' in e && e.current && <span class="now"><i aria-hidden="true"></i>In progress</span>}
+          </p>
+          <h3>{e.school}</h3>
+          <p class="degree">{e.degree}</p>
+          {e.note && <p class="note">{e.note}</p>}
+        </article>
+      ))}
+    </div>
+  </div>
+</section>
+
+<style>
+  .about { display: grid; grid-template-columns: 120px 1fr; gap: 40px; align-items: start; }
+  .photo { display: block; width: 120px; height: 120px; border-radius: 50%; object-fit: cover; background: var(--soft); border: 1px solid var(--line); }
+  .hl { font-family: var(--serif); font-size: clamp(24px, 3vw, 35px); line-height: 1.42; margin: 0; }
+  :global(.js) .hl span { opacity: .16; transition: opacity .3s, color .3s; }
+  :global(.js) .hl span.on { opacity: 1; }
+  .hl em { font-style: normal; transition: color .3s; }
+  .hl em, :global(.js) .hl span.on em { color: var(--accent); }
+  :global(.js) .hl span:not(.on) em { color: inherit; }
+  .edu { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 70px; }
+  .ecard { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; transition: transform .25s, border-color .25s; }
+  .ecard:hover { transform: translateY(-3px); border-color: var(--accent); }
+  .when { font-size: 12.5px; color: var(--muted); margin: 0; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  /* The degree still in progress gets a warm tint and a live status. */
+  .ecard.current { border-color: rgba(var(--accent-rgb), .45); background: linear-gradient(160deg, rgba(var(--accent-rgb), .08), var(--card) 55%); }
+  .now { display: inline-flex; align-items: center; gap: 7px; color: var(--accent); font-weight: 600; font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase; }
+  .now i { position: relative; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  .now i::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: var(--accent); animation: ping 2s ease-out infinite; }
+  @keyframes ping { 70%, 100% { transform: scale(2.6); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .now i::after { animation: none; } }
+  h3 { font-family: var(--serif); font-weight: 500; font-size: 22px; margin: 4px 0 6px; line-height: 1.2; }
+  .degree { margin: 0; font-size: 14.5px; }
+  .note { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
+  @media (max-width: 860px) {
+    .about { grid-template-columns: 1fr; gap: 20px; }
+    .photo { width: 84px; height: 84px; }
+    .edu { grid-template-columns: 1fr; }
+  }
+</style>
+
+<script>
+  // Words light up one by one as the paragraph scrolls through the screen.
+  const text = document.getElementById('about-text')!;
+  const words = [...text.querySelectorAll('span')];
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function update() {
+    const r = text.getBoundingClientRect();
+    const p = (window.innerHeight * 0.85 - r.top) / (r.height + window.innerHeight * 0.3);
+    const n = reduce ? words.length : Math.round(Math.max(0, Math.min(1, p)) * words.length);
+    words.forEach((w, i) => w.classList.toggle('on', i < n));
+  }
+  window.addEventListener('scroll', update, { passive: true });
+  window.addEventListener('resize', update);
+  update();
+</script>

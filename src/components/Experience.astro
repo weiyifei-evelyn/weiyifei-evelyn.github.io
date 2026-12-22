@@ -1,0 +1,55 @@
+---
+import { experience, leadership } from '../data/profile';
+---
+<section class="section" id="experience">
+  <div class="inner">
+    <p class="label">Experience</p>
+    <div class="tl reveal" id="timeline">
+      <div class="line" aria-hidden="true"></div>
+      {experience.map((job, i) => (
+        <article class="job" style={`--d:${0.15 + i * 0.2}s`}>
+          <i aria-hidden="true"></i>
+          <div class="row"><h3 class="title">{job.title}</h3><span class="when">{job.when}</span></div>
+          <p class="org">{job.org} · {job.place}</p>
+          <p class="one">
+            {job.summary}
+            {'rotation' in job && job.rotation && (
+              <> <span class="rtag">(Rotation, {job.rotation.team})</span> {job.rotation.text}</>
+            )}
+          </p>
+          <ul class="skills" aria-label="Skills">{job.skills.map((s) => <li>{s}</li>)}</ul>
+        </article>
+      ))}
+    </div>
+    <div class="lead reveal">
+      <div class="row"><h3 class="title small">Leadership · {leadership.title}</h3><span class="when">{leadership.when}</span></div>
+      <p class="one">{leadership.summary}</p>
+      <ul class="skills" aria-label="Skills">{leadership.skills.map((s) => <li>{s}</li>)}</ul>
+    </div>
+  </div>
+</section>
+
+<style>
+  .tl { position: relative; padding-left: 34px; }
+  .line { position: absolute; left: 6px; top: 8px; width: 2px; height: calc(100% - 16px); background: var(--accent); opacity: .65; transform-origin: top; transform: scaleY(0); transition: transform 1.8s ease; }
+  .tl.in .line, :global(html:not(.js)) .line { transform: none; }
+  .job { position: relative; padding: 4px 0 34px; }
+  :global(.js) .job { opacity: 0; transform: translateX(-12px); transition: opacity .7s ease var(--d), transform .7s ease var(--d); }
+  :global(.js) .tl.in .job { opacity: 1; transform: none; }
+  .job i { position: absolute; left: -34px; top: 10px; width: 14px; height: 14px; border-radius: 50%; background: var(--bg); border: 2px solid var(--accent); transition: background .2s; }
+  .job:hover i { background: var(--accent); }
+  .row { display: flex; justify-content: space-between; gap: 16px; align-items: baseline; }
+  .title { font-family: var(--serif); font-weight: 500; font-size: 23px; line-height: 1.25; margin: 0; }
+  .title.small { font-size: 19px; }
+  .when { font-size: 13.5px; color: var(--muted); white-space: nowrap; }
+  .org { font-size: 14px; color: var(--muted); margin: 2px 0 0; }
+  .one { font-size: 15.5px; margin: 6px 0 0; max-width: 780px; }
+  .skills { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  .skills li { font-size: 12.5px; border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px; color: var(--ink-2); background: var(--card); transition: border-color .2s, color .2s; }
+  .job:hover .skills li { border-color: rgba(var(--accent-rgb), .35); }
+  .rtag { color: var(--muted); white-space: nowrap; }
+  .lead { margin-top: 4px; padding: 18px 20px; border: 1px dashed var(--line); border-radius: 12px; }
+  @media (max-width: 860px) {
+    .row { flex-direction: column; gap: 2px; }
+  }
+</style>

@@ -1,0 +1,176 @@
+---
+import ProjectLayout from '../../../layouts/ProjectLayout.astro';
+import { projects } from '../../../data/projects';
+import bonds from '../../../data/mse245a/bonds.json';
+
+const project = projects.find((p) => p.slug === 'bond-immunization')!;
+
+const toc: [string, string][] = [
+  ['problem', 'The problem'], ['approach', 'How we did it'], ['curve', 'The yield curve'],
+  ['portfolio', 'The portfolio'], ['stress', 'Stress test'], ['risks', 'What could break it'],
+  ['formulas', 'Key formulas'], ['skills', 'Skills'],
+];
+
+const pct = (x: number, d = 2) => `${(x * 100).toFixed(d)}%`;
+const usd = (x: number) => `$${Math.round(x).toLocaleString('en-US')}`;
+const musd = (x: number) => `$${(x / 1e6).toFixed(2)}M`;
+const spots = bonds.zeros.map((z) => z.s);
+const L = bonds.liability;
+const bondName = (b: string) => {
+  const [c, d] = b.split(' ');
+  return `${c} Treasury, ${new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}`;
+};
+const up20 = bonds.sweep.find((s) => s.bp === 20)!;
+const edgeGap = Math.max(-bonds.sweep[0].gap, -bonds.sweep[bonds.sweep.length - 1].gap); // worst gap at ±1%
+
+const skills = [
+  'Bond pricing', 'Accrued interest', 'Term-structure estimation', 'Polynomial curve fitting', 'Forward rates',
+  'Fisher–Weil duration', 'Convexity', 'Portfolio immunization', 'Rate-shock scenario analysis', 'Spreadsheet modeling',
+];
+const fns = ['LINEST', 'EXP', 'LN', 'DATEDIF', 'SEQUENCE', 'SORT', 'UNIQUE', 'VLOOKUP', 'IFNA', 'SUM'];
+---
+<ProjectLayout project={project} lede="A pension fund has to pay out a growing stream of benefits. Which bonds should it hold so that a move in interest rates leaves it fully funded?" toc={toc}>
+  <Fragment slot="meta">
+    <span><b>Tools</b> Spreadsheet modeling</span>
+    <span><b>Data</b> 18 U.S. Treasury quotes, 26 Sep 2025</span>
+  </Fragment>
+
+  <section id="problem">
+    <h2>The problem</h2>
+    <p>A pension fund owes a payment at the end of each of the next seven years: $10 million in year 1, growing 2% a year to about $11.3 million in year 7. On 26 September 2025 the board wants to buy U.S. Treasuries that will keep pace with these obligations whatever interest rates do. This is called <b>immunization</b>.</p>
+    <p>The bonds on offer are 18 Treasuries in nine pairs, maturing between February 2026 and August 2030. The two bonds in each pair share a maturity date but pay different coupons. None of them reaches years 5 to 7, when the largest payments are due.</p>
+  </section>
+
+  <section id="approach">
+    <h2>How we did it</h2>
+    <ol class="steps">
+      <li><b>Turn quotes into cash prices.</b> Quoted prices leave out the interest a buyer owes the seller since the last coupon. We built each bond’s semi-annual coupon schedule and added the accrued interest to get the price actually paid (the dirty price).</li>
+      <li><b>Extract the spot curve.</b> Two bonds with the same maturity but different coupons can be combined so that their coupons cancel, leaving a synthetic zero-coupon bond. Its price gives the spot rate for that maturity directly. Nine pairs gave nine spot rates, which we smoothed with a fourth-degree polynomial and turned into a forward curve.</li>
+      <li><b>Value everything on one curve.</b> We discounted every bond payment and every obligation with continuous compounding, then computed each one’s present value, Fisher–Weil duration (its average payment time, weighted by value) and convexity.</li>
+      <li><b>Choose the portfolio.</b> For every pair of bonds, we solved the two equations that make the portfolio’s present value and duration equal to the obligations’, kept the pairs with no short positions, and picked the one whose convexity came closest.</li>
+      <li><b>Stress-test it.</b> We shifted the whole curve from −1% to +1% and revalued both the bonds and the obligations to see whether a gap opens.</li>
+    </ol>
+  </section>
+
+  <section id="curve">
+    <h2>The yield curve</h2>
+    <p>The nine spot rates sit in a narrow band, from {pct(Math.min(...spots))} to {pct(Math.max(...spots))}, so the curve is nearly flat. No bond matures after {bonds.tMax.toFixed(2)} years, so beyond that point the curve is held flat and the payments in years 5 to 7 are discounted at that rate.</p>
+    <figure class="chart" id="curve-fig">
+      <ul class="legend">
+        <li><i class="dot" style="color:var(--accent)"></i>Spot rate from a bond pair</li>
+        <li><i style="color:var(--accent)"></i>Fitted spot curve</li>
+        <li><i class="dash" style="color:var(--second)"></i>Forward curve</li>
+      </ul>
+      <svg id="curve-svg" viewBox="0 0 720 340" role="img" aria-label="Spot rates from nine bond pairs, the fitted spot curve, and the forward curve, from 0 to 7 years"></svg>
+      <div class="tip" id="curve-tip" hidden></div>
+      <figcaption>Continuously compounded rates as of 26 September 2025. Bars along the bottom mark the seven annual payments. Hover a point for its value.</figcaption>
+    </figure>
+  </section>
+
+  <section id="portfolio">
+    <h2>The portfolio</h2>
+    <p>Two bonds are enough to match both the value and the duration of the obligations. The short bond covers the first payment; the long bond carries most of the duration.</p>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>Holding</th><th>Units</th><th>Duration (yrs)</th><th>Convexity</th><th>Cost</th></tr></thead>
+        <tbody>
+          {bonds.portfolio.map((b) => (
+            <tr><td>{bondName(b.bond)}</td><td>{Math.round(b.units).toLocaleString('en-US')}</td><td>{b.d.toFixed(2)}</td><td>{b.c.toFixed(2)}</td><td>{usd(b.cost)}</td></tr>
+          ))}
+          <tr class="total"><td>Portfolio</td><td></td><td>{bonds.portfolioD.toFixed(2)}</td><td>{bonds.portfolioC.toFixed(2)}</td><td>{usd(bonds.cost)}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><span>Present value</span><strong>{musd(L.pv)}</strong><em>bonds = obligations</em></div>
+      <div class="kpi"><span>Fisher–Weil duration</span><strong>{bonds.portfolioD.toFixed(2)} yrs</strong><em>bonds = obligations</em></div>
+      <div class="kpi"><span>Convexity</span><strong>{bonds.portfolioC.toFixed(2)} <small>vs {L.c.toFixed(2)}</small></strong><em>bonds vs obligations</em></div>
+    </div>
+    <p>An exact convexity match would need a bond paying after year 5. Without one, the closest pair falls slightly short, which the stress test below makes visible.</p>
+  </section>
+
+  <section id="stress">
+    <h2>Stress test</h2>
+    <p>Drag the slider to move every rate by the same amount. The bonds and the obligations rise and fall almost one for one; the funding gap is what is left over.</p>
+    <figure class="chart" id="stress-fig">
+      <label class="slider">Rate shift
+        <input type="range" id="shift" min="-100" max="100" step="10" value="20" aria-describedby="shift-out" />
+        <output id="shift-out">+0.20%</output>
+      </label>
+      <div class="readout" aria-live="polite">
+        <div><span>Change in bond value</span><strong id="ro-a">–</strong></div>
+        <div><span>Change in obligations</span><strong id="ro-l">–</strong></div>
+        <div><span>Funding gap</span><strong id="ro-g">–</strong></div>
+      </div>
+      <svg id="stress-svg" viewBox="0 0 720 260" role="img" aria-label="Funding gap for rate shifts from minus 1% to plus 1%"></svg>
+      <figcaption>Gap = change in bond value − change in obligations, on obligations worth {musd(L.pv)}.</figcaption>
+    </figure>
+    <p>At +0.2% the obligations fall by {usd(-up20.liabilities)} and the bonds by {usd(-up20.assets)}, a gap of only {usd(-up20.gap)}. Because the portfolio’s convexity is a little lower, the gap is negative whichever way rates move, but even a 1% shift costs at most {usd(edgeGap)}, less than 0.01% of the obligations.</p>
+  </section>
+
+  <section id="risks">
+    <h2>What could break it</h2>
+    <ul>
+      <li><b>Rates that do not move together.</b> The match holds for equal shifts at every maturity. If long rates fall while short rates do not, the obligations in years 5 to 7 gain value but the bonds do not. This is the main risk.</li>
+      <li><b>The flat-curve assumption.</b> Rates beyond {bonds.tMax.toFixed(2)} years are assumed equal to the last observed rate. If they are lower, the obligations are worth more than estimated.</li>
+      <li><b>A change in the payment schedule.</b> Any change in benefits changes the obligations, and the match has to be rebuilt.</li>
+    </ul>
+    <p class="takeaway"><b>Rebalancing plan.</b> Hold the cash from the February 2026 bond for the first payment, then rebalance after each payment, whenever the duration gap exceeds 0.05 years or rates move more than 0.25%, and as soon as Treasuries maturing in years 5 to 7 can be bought.</p>
+  </section>
+
+  <section id="formulas">
+    <h2>Key formulas</h2>
+    <div class="formulas">
+      <div class="fcard">
+        <h3>Dirty price</h3>
+        <div class="f">P<sub>dirty</sub> = P<sub>quote</sub> + <span class="frac"><span>days since last coupon</span><span>days in coupon period</span></span> × <span class="frac"><span>c</span><span>2</span></span> × 100</div>
+        <p class="why">The cash price includes interest accrued since the last coupon.</p>
+      </div>
+      <div class="fcard">
+        <h3>Synthetic zero and spot rate</h3>
+        <div class="f">P<sub>0</sub> = x<sub>1</sub>P<sub>1</sub> + x<sub>2</sub>P<sub>2</sub>, &nbsp; s(t) = <span class="frac"><span>ln(100 / P<sub>0</sub>)</span><span>t</span></span></div>
+        <p class="why">x<sub>1</sub> = 1 / (1 − c<sub>1</sub>/c<sub>2</sub>) and x<sub>2</sub> = −(c<sub>1</sub>/c<sub>2</sub>)·x<sub>1</sub> cancel the coupons of two same-maturity bonds.</p>
+      </div>
+      <div class="fcard">
+        <h3>Fitted spot and forward curves</h3>
+        <div class="f">s(t) = a<sub>0</sub> + a<sub>1</sub>t + … + a<sub>4</sub>t<sup>4</sup>, &nbsp; f(t) = s(t) + t·s′(t)</div>
+        <p class="why">A least-squares polynomial fit (LINEST) smooths the nine spot rates.</p>
+      </div>
+      <div class="fcard">
+        <h3>Present value</h3>
+        <div class="f">PV = Σ<sub>k</sub> CF<sub>k</sub> · e<sup>−s(t<sub>k</sub>)·t<sub>k</sub></sup></div>
+        <p class="why">Every payment is discounted at the spot rate for its own date.</p>
+      </div>
+      <div class="fcard">
+        <h3>Fisher–Weil duration and convexity</h3>
+        <div class="f">D = <span class="frac"><span>Σ t<sub>k</sub> · PV<sub>k</sub></span><span>PV</span></span>, &nbsp; C = <span class="frac"><span>Σ t<sub>k</sub><sup>2</sup> · PV<sub>k</sub></span><span>PV</span></span></div>
+        <p class="why">Duration measures first-order rate sensitivity; convexity, the second order.</p>
+      </div>
+      <div class="fcard">
+        <h3>Immunization and the gap</h3>
+        <div class="f">PV<sub>A</sub> = PV<sub>L</sub>, &nbsp; D<sub>A</sub> = D<sub>L</sub><br />Δgap ≈ ½ · PV · (C<sub>A</sub> − C<sub>L</sub>) · Δy<sup>2</sup></div>
+        <p class="why">With value and duration matched, the convexity shortfall sets the size of the gap.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="skills">
+    <h2>Skills</h2>
+    <ul class="chips">{skills.map((s) => <li>{s}</li>)}</ul>
+    <p class="sublabel">Spreadsheet functions</p>
+    <ul class="fns">{fns.map((f) => <li>{f}</li>)}</ul>
+  </section>
+
+  <Fragment slot="data">
+    <script type="application/json" id="bond-data" set:html={JSON.stringify(bonds)}></script>
+  </Fragment>
+</ProjectLayout>
+
+<style>
+  .kpi small { font-size: 15px; color: var(--muted); }
+</style>
+
+<script>
+  import { initBondCharts } from '../../../scripts/bond-charts';
+  initBondCharts();
+</script>

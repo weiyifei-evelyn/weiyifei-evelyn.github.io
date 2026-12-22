@@ -1,0 +1,111 @@
+---
+import { profile } from '../data/profile';
+---
+<header class="hero" id="top">
+  <canvas id="network" aria-hidden="true"></canvas>
+  <div class="txt">
+    <p class="hi reveal" style="--d:.15s">Hello, I’m</p>
+    <h1 class="name reveal" style="--d:.3s">{profile.name}</h1>
+    <p class="type" aria-label={profile.typewriter[0]}>
+      <span id="typewriter" data-phrases={JSON.stringify(profile.typewriter)}>{profile.typewriter[0]}</span><span class="caret" aria-hidden="true">|</span>
+    </p>
+    <div class="btns reveal" style="--d:.6s">
+      <a class="btn primary" href={profile.links.linkedin} target="_blank" rel="noopener">LinkedIn</a>
+      <a class="btn" href={profile.links.github} target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </div>
+  <a class="cue" href="#about">Scroll ↓</a>
+</header>
+
+<style>
+  .hero { position: relative; height: 100vh; height: 100svh; min-height: 560px; display: flex; align-items: center; padding: 0 var(--gutter); overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .txt { position: relative; max-width: 760px; pointer-events: none; }
+  .txt .btns { pointer-events: auto; }
+  .hi { color: var(--accent); font-size: 13px; letter-spacing: .16em; text-transform: uppercase; font-weight: 600; margin: 0; }
+  .name { font-family: var(--serif); font-size: clamp(44px, 7.2vw, 88px); line-height: 1.02; font-weight: 400; letter-spacing: -.02em; margin: 10px 0 14px; }
+  .type { font-family: var(--serif); font-style: italic; font-size: clamp(18px, 2.2vw, 25px); color: var(--muted); min-height: 1.5em; margin: 0; }
+  .caret { color: var(--accent); font-style: normal; animation: blink 1s steps(1) infinite; margin-left: 1px; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .btns { display: flex; gap: 10px; margin-top: 30px; flex-wrap: wrap; }
+  .cue { position: absolute; bottom: 26px; left: 50%; transform: translateX(-50%); font-size: 12.5px; color: var(--muted); letter-spacing: .12em; text-transform: uppercase; animation: bob 1.8s ease-in-out infinite; }
+  @keyframes bob { 50% { transform: translate(-50%, 6px); } }
+</style>
+
+<script>
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const styles = getComputedStyle(document.documentElement);
+  const accent = styles.getPropertyValue('--accent-rgb').trim();
+  const dot = styles.getPropertyValue('--dot-rgb').trim();
+
+  // Drifting points that link up when close, and reach for the cursor.
+  const canvas = document.getElementById('network') as HTMLCanvasElement;
+  const hero = canvas.parentElement!;
+  const ctx = canvas.getContext('2d')!;
+  type P = { x: number; y: number; vx: number; vy: number };
+  let W = 0, H = 0, pts: P[] = [];
+  const mouse = { x: -999, y: -999 };
+  function size() {
+    const dpr = window.devicePixelRatio || 1;
+    W = hero.clientWidth; H = hero.clientHeight;
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const n = Math.min(120, Math.max(36, Math.round((W * H) / 9000)));
+    pts = Array.from({ length: n }, () => ({ x: Math.random() * W, y: Math.random() * H, vx: (Math.random() - .5) * .4, vy: (Math.random() - .5) * .4 }));
+  }
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    for (const p of pts) {
+      const dx = mouse.x - p.x, dy = mouse.y - p.y;
+      if (Math.hypot(dx, dy) < 160) { p.x += dx * .004; p.y += dy * .004; }
+      p.x += p.vx; p.y += p.vy;
+      if (p.x < 0 || p.x > W) p.vx *= -1;
+      if (p.y < 0 || p.y > H) p.vy *= -1;
+    }
+    for (let a = 0; a < pts.length; a++) {
+      for (let b = a + 1; b < pts.length; b++) {
+        const d = Math.hypot(pts[a].x - pts[b].x, pts[a].y - pts[b].y);
+        if (d < 110) {
+          ctx.strokeStyle = `rgba(${accent},${(1 - d / 110) * .26})`; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(pts[a].x, pts[a].y); ctx.lineTo(pts[b].x, pts[b].y); ctx.stroke();
+        }
+      }
+      const dm = Math.hypot(pts[a].x - mouse.x, pts[a].y - mouse.y);
+      if (dm < 160) {
+        ctx.strokeStyle = `rgba(${accent},${(1 - dm / 160) * .65})`;
+        ctx.beginPath(); ctx.moveTo(pts[a].x, pts[a].y); ctx.lineTo(mouse.x, mouse.y); ctx.stroke();
+      }
+      ctx.fillStyle = `rgba(${dot},.5)`;
+      ctx.beginPath(); ctx.arc(pts[a].x, pts[a].y, 1.9, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  size();
+  window.addEventListener('resize', size);
+  hero.addEventListener('pointermove', (e) => { const r = hero.getBoundingClientRect(); mouse.x = e.clientX - r.left; mouse.y = e.clientY - r.top; });
+  hero.addEventListener('pointerleave', () => { mouse.x = mouse.y = -999; });
+  let visible = true;
+  new IntersectionObserver(([e]) => { visible = e.isIntersecting; }).observe(hero);
+  if (reduce) { draw(); } else {
+    const loop = () => { if (visible && !document.hidden) draw(); requestAnimationFrame(loop); };
+    loop();
+  }
+
+  // Typewriter cycling through the taglines.
+  const el = document.getElementById('typewriter')!;
+  const phrases: string[] = JSON.parse(el.dataset.phrases!);
+  // The first line is already on the page, so visitors read a full sentence
+  // right away; each finished line then stays up for HOLD ms.
+  if (!reduce) {
+    const HOLD = 4000;
+    let pi = 0, ci = phrases[0].length, deleting = true;
+    const tick = () => {
+      const p = phrases[pi];
+      ci += deleting ? -1 : 1;
+      el.textContent = p.slice(0, ci);
+      if (deleting && ci === 0) { deleting = false; pi = (pi + 1) % phrases.length; setTimeout(tick, 350); return; }
+      if (!deleting && ci === p.length) { deleting = true; setTimeout(tick, HOLD); return; }
+      setTimeout(tick, deleting ? 24 : 50);
+    };
+    setTimeout(tick, HOLD);
+  }
+</script>

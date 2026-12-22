@@ -1,0 +1,732 @@
+```{r setup}
+# Required packages
+library(readr)
+library(ggplot2)
+library(tidyr)
+library(dplyr)
+library(splines)
+```
+
+
+# Data
+From this site: https://data.transportation.gov/Aviation/Consumer-Airfare-Report-Table-1-Top-1-000-Contiguo/4f3n-jbg2/about_data
+Our copy was downloaded on 2026-11-25.
+
+## Import the CSV
+```{r import-dataset}
+# Import CSV
+consumer_airfare <- read_csv("Consumer_Airfare_Report_20261125.csv")
+```
+
+## Hypothesis
+In U.S. domestic airline markets, do unreported residual airlines set their fares more closely in line with the largest carrier or the lowest-fare carrier?
+
+## (ii) Inspect missing and unusual features
+
+Drop the Geocoded columns which give duplicate information to other columns in the same dataset. Three observations with missing carrier_low, lf_ms, fare_low. Drop all three.
+
+Filter the data and only keep those observations having carrier with the largest market share different from carrier with the lowest fare.
+
+```{r missing-outlier}
+# Summary stats of the dataset
+summary(consumer_airfare)
+
+# Drop Geocoded columns which are replicate of city1 and city2
+consumer_airfare_cols_removed <- consumer_airfare[, !names(consumer_airfare) %in% c("Geocoded_City1", "Geocoded_City1 (address)", "Geocoded_City1 (city)", "Geocoded_City1 (state)", "Geocoded_City1 (zip)", "Geocoded_City2", "Geocoded_City2 (address)", "Geocoded_City2 (city)", "Geocoded_City2 (state)", "Geocoded_City2 (zip)"), drop = FALSE]
+
+# Inspect missing values
+summary(consumer_airfare_cols_removed)
+colSums(is.na(consumer_airfare_cols_removed))
+subset(consumer_airfare_cols_removed, is.na(carrier_low))
+subset(consumer_airfare_cols_removed, is.na(lf_ms))
+subset(consumer_airfare_cols_removed, is.na(fare_low))
+
+# Drop the missing value
+df <- drop_na(consumer_airfare_cols_removed, carrier_low)
+
+# Three fare columns are stored as text ("$238.05"), so convert them to numbers
+df <- df %>% mutate(across(c(fare, fare_lg, fare_low), parse_number))
+
+# Identify observations of interest: carrier_low != carrier_lg
+df <- df %>% filter(carrier_low != carrier_lg)
+```
+Each city-pair market appears once per quarter. Rows of the same market are dependent, so using all quarters would break the iid. So we analyze the latest quarter (2026 Q1), where every row is a different market. Other quarters can be used as sensitivity check.
+
+```{r one-quarter}
+# Keep every quarter for the sensitivity analysis in (vi)
+df_all <- df
+
+# Number of markets in each quarter
+table(df_all$Year, df_all$quarter)
+
+# Analysis data: the latest quarter
+df <- df_all %>% filter(Year == 2026, quarter == 1)
+nrow(df)
+
+# Check that each city-pair market appears only once
+sum(duplicated(df[, c("citymarketid_1", "citymarketid_2")]))
+```
+
+Introduce the dependent variable of our study interest: fare of residual carriers. To compute it, divide the aggregated share-weighted fare of residual carriers by the residual carriers' market share.
+
+fare_res is unstable when that residual market share is close to 0. So we kept markets where residual carriers have >= 5% market share. This removes 78 markets and leaves 661. Will check another cutoff in sensitivity analysis.
+
+```{r residual-share}
+# Market share of the residual carriers
+df$res_ms <- 1 - df$large_ms - df$lf_ms
+
+# Compute the dependent variable of our study interest: fare of residual carriers
+df$fare_res <- (df$fare - df$large_ms * df$fare_lg - df$lf_ms * df$fare_low) / df$res_ms
+
+summary(df$res_ms)
+summary(df$fare_res)
+
+# Markets with the smallest residual share
+df %>%
+  arrange(res_ms) %>%
+  select(city1, city2, large_ms, lf_ms, res_ms, fare_res) %>%
+  head(5) %>%
+  as.data.frame()
+
+ggplot(df, aes(res_ms, fare_res)) +
+  geom_point(alpha = 0.5) +
+  geom_vline(xintercept = 0.05, linetype = "dashed", color = "firebrick") +
+  coord_cartesian(ylim = c(0, 700)) +
+  labs(x = "Residual carriers' market share", y = "Residual carriers' average fare ($)")
+```
+
+Introduce some explanatory variables (data transformation) for regression:
+- Categorical: **Dominant carrier (lg_carrier):** Delta (DL), American (AA), United (UA), Southwest (WN), Alaska (AS), and Other (JetBlue, Allegiant, Frontier and Breeze etc., remaining 23 markets together).
+- Categorical: **Type of lowest-fare carrier (low_type):** Legacy (AA, DL, UA, AS, HA), low-cost carrier or LCC (WN, B6), and ultra-low-cost carrier or ULCC (NK, F9, G4, SY, XP, MX).
+- Log transformation: **Log distance and log passengers** because both are right skewed and log transformation is applied.
+- Binary: **Hub-city indicators** for 12 cities that appear in most markets. Fares at a city such as New York may be higher for every market that touches it.
+
+```{r prepare-markets}
+# Keep markets where residual carriers have at least 5% market share
+df <- df[df$res_ms >= 0.05, ]
+nrow(df)
+
+# Number of distinct cities in these markets
+length(unique(c(df$city1, df$city2)))
+
+# Dominant carrier group: the five largest carriers by name, all others as "Other"
+df$lg_carrier <- ifelse(df$carrier_lg %in% c("DL", "AA", "UA", "WN", "AS"), df$carrier_lg, "Other")
+df$lg_carrier <- factor(df$lg_carrier, levels = c("DL", "AA", "UA", "WN", "AS", "Other"))
+
+# Type of lowest-fare carrier
+legacy <- c("AA", "DL", "UA", "AS", "HA")
+lcc <- c("WN", "B6")
+ulcc <- c("NK", "F9", "G4", "SY", "XP", "MX")
+df$low_type <- NA
+df$low_type[df$carrier_low %in% legacy] <- "Legacy"
+df$low_type[df$carrier_low %in% lcc] <- "LCC"
+df$low_type[df$carrier_low %in% ulcc] <- "ULCC"
+df$low_type <- factor(df$low_type, levels = c("Legacy", "LCC", "ULCC"))
+
+# Check every carrier was assigned to a group
+sum(is.na(df$low_type))
+table(df$carrier_lg)
+table(df$carrier_low)
+table(df$lg_carrier, df$low_type)
+
+# Log transformation of distance and passengers
+df$log_miles <- log(df$nsmiles)
+df$log_pass <- log(df$passengers)
+
+# Top 12 cities that appear in most markets (a market has two cities)
+city_counts <- sort(table(c(df$city1, df$city2)), decreasing = TRUE)
+hub_cities <- names(city_counts)[1:12]
+city_counts[1:12]
+
+# One 0/1 indicator per hub city, in the same order as the cities above:
+# 1 if the market starts or ends in that city
+hub_names <- c("hub_NewYorkCity", "hub_Denver", "hub_Chicago", "hub_LosAngeles",
+               "hub_DallasFortWorth", "hub_LasVegas", "hub_Miami", "hub_Orlando",
+               "hub_Washington", "hub_Atlanta", "hub_Houston", "hub_Phoenix")
+for (i in 1:12) {
+  df[[hub_names[i]]] <- as.numeric(df$city1 == hub_cities[i] | df$city2 == hub_cities[i])
+}
+```
+
+```{r outliers}
+# Inspect outliers for continuous variables
+par(mfrow = c(1, 5))
+boxplot(df$fare_res, ylab = "Residual carriers' fare ($)")
+boxplot(df$fare_lg, ylab = "Dominant carrier's fare ($)")
+boxplot(df$fare_low, ylab = "Lowest-fare carrier's fare ($)")
+boxplot(df$nsmiles, ylab = "Distance (miles)")
+boxplot(df$passengers, ylab = "Passengers per day")
+par(mfrow = c(1, 1))
+
+# See the rows of residual fare outliers
+outliers <- boxplot.stats(df$fare_res)$out
+as.data.frame(subset(df, fare_res %in% outliers, select = c(city1, city2, nsmiles, passengers, fare_lg, fare_low, res_ms, fare_res)))
+```
+
+The boxplot flags 8 markets with high residual fares: long routes, and Aspen–New York is expensive ski market. These are real fares, not data errors, so we retain all. Distance and passengers per day are strongly right-skewed, so we applied log transformation.
+
+## (iii) Create EDA plots
+
+Distribution of residual fare: close to normal based on QQ plot, with a slightly long right tail due to the eight outliers.
+
+```{r histogram}
+ggplot(df, aes(x = fare_res)) +
+  geom_histogram(
+    aes(y = after_stat(density)),
+    bins = 25, fill = "steelblue", color = "white"
+  ) +
+  stat_function(
+    fun = dnorm,
+    args = list(mean = mean(df$fare_res), sd = sd(df$fare_res)),
+    color = "firebrick", linewidth = 1
+  ) +
+  labs(x = "Residual carriers' average fare ($)", y = "Density") +
+  theme_minimal()
+
+ggplot(df, aes(sample = fare_res)) +
+  stat_qq() +
+  stat_qq_line(color = "firebrick") +
+  labs(x = "Theoretical normal quantiles", y = "Residual carriers' average fare ($)") +
+  theme_minimal()
+```
+
+How does the residual fare move with the dominant carrier's fare and the lowest fare.
+
+```{r anchor-plots}
+panel_a <- "(a) Dominant carrier's fare ($)"
+panel_b <- "(b) Lowest-fare carrier's fare ($)"
+panel_c <- "(c) log(distance in miles)"
+eda_long <- rbind(
+  data.frame(panel = panel_a, x = df$fare_lg, fare_res = df$fare_res),
+  data.frame(panel = panel_b, x = df$fare_low, fare_res = df$fare_res),
+  data.frame(panel = panel_c, x = df$log_miles, fare_res = df$fare_res)
+)
+anchor_panels <- eda_long[eda_long$panel != panel_c, ]
+distance_panel <- eda_long[eda_long$panel == panel_c, ]
+
+same_range <- data.frame(panel = c(panel_a, panel_a, panel_b, panel_b),
+                         x = rep(range(c(df$fare_lg, df$fare_low)), 2), fare_res = mean(df$fare_res))
+
+fig1 <- ggplot(eda_long, aes(x, fare_res)) +
+  geom_blank(data = same_range) +
+  geom_point(alpha = 0.3, size = 0.6, color = "grey40") +
+  # Dashed line: residual fare = anchor fare (anchor panels only)
+  geom_abline(data = data.frame(panel = c(panel_a, panel_b)), aes(slope = 1, intercept = 0), linetype = "dashed") +
+  # Red: straight-line fit for the anchor fares, smooth curve for distance
+  geom_smooth(data = anchor_panels, method = "lm", formula = y ~ x, se = FALSE, color = "firebrick", linewidth = 0.8) +
+  geom_smooth(data = distance_panel, method = "loess", formula = y ~ x, se = FALSE, color = "firebrick", linewidth = 0.8) +
+  facet_wrap(~ panel, scales = "free_x", strip.position = "bottom") +
+  labs(x = NULL, y = "Residual fare ($)") +
+  theme_minimal(base_size = 8) +
+  theme(strip.placement = "outside", panel.grid.minor = element_blank())
+fig1
+
+# Implicit assumption: the dominant carrier charges more than the lowest-fare carrier in every market
+all(df$fare_lg > df$fare_low)
+
+# Where does the residual fare sit between the two anchor fares?
+mean(abs(df$fare_res - df$fare_lg) < abs(df$fare_res - df$fare_low))
+mean(df$fare_res > df$fare_lg)
+mean(df$fare_res < df$fare_low)
+```
+(a) and (b) show a positive trend, and the two slopes are similar. (c) shows residual fares rising with log distance, faster on long routes. Dominant fare > the lowest fare in every market, which confirms our assumption. Residual fare is closer to dominant fare in 68% of markets. It is above the dominant fare in 33% and below the lowest fare in 11%. Seems that residual fares are nearer the dominant carrier's fare.
+
+Explore other market features:
+
+```{r market-plots}
+# Distance and passengers
+market_long <- df %>%
+  select(fare_res, log_miles, log_pass, large_ms, lf_ms) %>%
+  pivot_longer(-fare_res, names_to = "variable", values_to = "value") %>%
+  mutate(variable = recode(variable,
+                           log_miles = "log(distance in miles)",
+                           log_pass = "log(passengers per day)",
+                           large_ms = "Dominant carrier's share",
+                           lf_ms = "Lowest-fare carrier's share"))
+
+ggplot(market_long, aes(value, fare_res)) +
+  geom_point(alpha = 0.4) +
+  geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = "firebrick") +
+  facet_wrap(~ variable, scales = "free_x") +
+  labs(x = NULL, y = "Residual carriers' average fare ($)")
+
+# Residual fares in markets that start or end at each hub city
+hub_long <- data.frame()
+for (city in hub_cities) {
+  in_city <- df$city1 == city | df$city2 == city
+  hub_long <- rbind(hub_long, data.frame(city = sub(" \\(Metropolitan Area\\)", "", city),
+                                         fare_res = df$fare_res[in_city]))
+}
+
+ggplot(hub_long, aes(reorder(city, fare_res, median), fare_res)) +
+  geom_boxplot() +
+  geom_hline(yintercept = median(df$fare_res), linetype = "dashed", color = "firebrick") +
+  coord_flip() +
+  labs(x = NULL, y = "Residual carriers' average fare ($)")
+
+# Correlations among the continuous variables
+round(cor(df[, c("fare_res", "fare_lg", "fare_low", "log_miles", "log_pass", "large_ms", "lf_ms", "res_ms")]), 2)
+```
+- Distance: residual fares rise with log distance, and the curve gets steeper for long routes. Need to try a nonlinear term in log distance in the model
+- Passengers: more passengers have lower residual fares
+- Dominant carrier's and lowest-fare carrier's market shares: both show only weak curves, almost a horizontal line without trend
+- Hub cities: differ by city. Markets involving Los Angeles are higher, and markets involving Orlando or Atlanta are lower.
+- Correlations: both anchor fares are moderately correlated with log distance and with each other. So we must adjust for distance in the model.
+
+Now for different groups of carriers:
+```{r carrier-plots}
+# Median residual fare by carrier groups
+round(tapply(df$fare_res, df$lg_carrier, median), 1)
+round(tapply(df$fare_res, df$low_type, median), 1)
+
+ggplot(df, aes(lg_carrier, fare_res)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(width = 0.15, height = 0, alpha = 0.4) +
+  labs(x = "Dominant carrier", y = "Residual carriers' average fare ($)")
+
+ggplot(df, aes(low_type, fare_res)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(width = 0.15, height = 0, alpha = 0.4) +
+  labs(x = "Type of lowest-fare carrier", y = "Residual carriers' average fare ($)")
+
+ggplot(df, aes(fare_lg, fare_res)) +
+  geom_point(alpha = 0.4) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, color = "firebrick") +
+  facet_wrap(~ lg_carrier) +
+  labs(x = "Dominant carrier's fare ($)", y = "Residual carriers' average fare ($)")
+
+ggplot(df, aes(fare_low, fare_res)) +
+  geom_point(alpha = 0.4) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, color = "firebrick") +
+  facet_wrap(~ low_type) +
+  labs(x = "Lowest-fare carrier's fare ($)", y = "Residual carriers' average fare ($)")
+```
+Slope depends on carrier. Residual fares are highest in AA-dominated markets and lowest in Delta-dominated ones. Steep slope for United and Southwest as dominant carrier, much flatter for Delta. Slope on the lowest fare is steepest when the lowest-fare carrier is an ULCC. So each anchor slope may depend on the carrier. We need to have interaction terms.
+
+## (iv) Propose models and choose one based on some objective factors
+
+Dominant carrier's fare and lowest fare always still in the model. Then we keep adding groups of covariates based on our EDA and analysis.
+
+- A: the two anchor fares only
+- B: A + log distance + log passengers
+- C: B + the dominant and lowest-fare carriers' market shares
+- D: C + dominant carrier and lowest-fare carrier type
+- E: D + squared log distance (introduce quadratic term)
+- F: D + fare_lg $\times$ dominant carrier + fare_low $\times$ lowest-fare carrier type (introduce interaction terms)
+- G: E and F combined
+- H: G + the 12 hub-city binary indicators
+
+10-fold cross-validation: RMSE of predicting fare_res in the held-out fold, repeated 50 times with the same folds for every model. Use AIC, BIC and adjusted R square to evaluate model.
+
+```{r candidate-models}
+# Centered 0/1 indicators for the airline groups
+df$c_AA <- (df$lg_carrier == "AA") - mean(df$lg_carrier == "AA")
+df$c_UA <- (df$lg_carrier == "UA") - mean(df$lg_carrier == "UA")
+df$c_WN <- (df$lg_carrier == "WN") - mean(df$lg_carrier == "WN")
+df$c_AS <- (df$lg_carrier == "AS") - mean(df$lg_carrier == "AS")
+df$c_Other <- (df$lg_carrier == "Other") - mean(df$lg_carrier == "Other")
+df$c_LCC <- (df$low_type == "LCC") - mean(df$low_type == "LCC")
+df$c_ULCC <- (df$low_type == "ULCC") - mean(df$low_type == "ULCC")
+
+forms <- list(
+  "A: two anchor fares only" = fare_res ~ fare_lg + fare_low,
+  "B: A + distance + passengers" = fare_res ~ fare_lg + fare_low + log_miles + log_pass,
+  "C: B + market shares" = fare_res ~ fare_lg + fare_low + log_miles + log_pass + large_ms + lf_ms,
+  "D: C + carrier groups" = fare_res ~ fare_lg + fare_low + log_miles + log_pass + large_ms + lf_ms + lg_carrier + low_type,
+  "E: D + squared log distance" = fare_res ~ fare_lg + fare_low + log_miles + I(log_miles^2) + log_pass + large_ms + lf_ms + lg_carrier + low_type,
+  "F: D + interaction fare x carrier" = fare_res ~ fare_lg + fare_low + log_miles + log_pass + large_ms + lf_ms + lg_carrier + low_type + fare_lg:(c_AA + c_UA + c_WN + c_AS + c_Other) + fare_low:(c_LCC + c_ULCC),
+  "G: E + interaction fare x carrier" = fare_res ~ fare_lg + fare_low + log_miles + I(log_miles^2) + log_pass + large_ms + lf_ms + lg_carrier + low_type + fare_lg:(c_AA + c_UA + c_WN + c_AS + c_Other) + fare_low:(c_LCC + c_ULCC),
+  "H: G + hub cities" = fare_res ~ fare_lg + fare_low + log_miles + I(log_miles^2) + log_pass + large_ms + lf_ms + lg_carrier + low_type + fare_lg:(c_AA + c_UA + c_WN + c_AS + c_Other) + fare_low:(c_LCC + c_ULCC) + hub_NewYorkCity + hub_Denver + hub_Chicago + hub_LosAngeles + hub_DallasFortWorth + hub_LasVegas + hub_Miami + hub_Orlando + hub_Washington + hub_Atlanta + hub_Houston + hub_Phoenix
+)
+
+# Fit every candidate model
+fits <- list()
+for (m in names(forms)) {
+  fits[[m]] <- lm(forms[[m]], data = df)
+}
+
+# 10-fold cross-validation repeated 50 times, with the same folds for every model
+set.seed(203)
+n_repeats <- 50
+K <- 10
+fold_ids <- matrix(0, nrow = nrow(df), ncol = n_repeats)
+for (r in 1:n_repeats) {
+  fold_ids[, r] <- sample(rep(1:K, length.out = nrow(df)))
+}
+
+cv_rmse <- c()
+for (m in names(forms)) {
+  rmse_each_repeat <- c()
+  for (r in 1:n_repeats) {
+    folds <- fold_ids[, r]
+    sq_error <- numeric(nrow(df))
+    for (k in 1:K) {
+      train <- df[folds != k, ]
+      test <- df[folds == k, ]
+      fit <- lm(forms[[m]], data = train)
+      sq_error[folds == k] <- (test$fare_res - predict(fit, newdata = test))^2
+    }
+    rmse_each_repeat[r] <- sqrt(mean(sq_error))
+  }
+  cv_rmse[m] <- mean(rmse_each_repeat)
+}
+
+# Compare the models
+model_table <- data.frame()
+for (m in names(forms)) {
+  model_table <- rbind(model_table, data.frame(
+    model = m,
+    n_coef = length(coef(fits[[m]])),
+    AIC = AIC(fits[[m]]),
+    BIC = BIC(fits[[m]]),
+    adj_R2 = summary(fits[[m]])$adj.r.squared,
+    CV_RMSE = cv_rmse[[m]]
+  ))
+}
+model_table
+```
+
+Model H gives the lowest CV error 36.98, lowest AIC and highest adjusted R square, so we choose Model H.
+
+Use anova() compares two neighboring models to confirm the model selection based on CV.
+```{r nested-tests}
+# Carrier groups
+anova(fits[["C: B + market shares"]], fits[["D: C + carrier groups"]])
+# Squared log distance
+anova(fits[["D: C + carrier groups"]], fits[["E: D + squared log distance"]])
+# Interaction term
+anova(fits[["E: D + squared log distance"]], fits[["G: E + interaction fare x carrier"]])
+# Binary hub city indicators
+anova(fits[["G: E + interaction fare x carrier"]], fits[["H: G + hub cities"]])
+```
+
+The partial F-tests agree with CV, where all have very small p value < 0.05.
+
+**Final model (Model H):** fare_res ~ fare_lg + fare_low + log distance + log distance$^2$ + log passengers + dominant share + lowest-fare share + dominant carrier + lowest-fare carrier type + fare_lg $\times$ dominant carrier + fare_low $\times$ lowest-fare carrier type + 12 hub-city indicators.
+
+It explains about 71% of the variation in residual fares (R square = 0.71, adjusted R square = 0.70), with a residual standard error of 35.54.
+
+```{r final-model}
+final_model <- fits[["H: G + hub cities"]]
+summary(final_model)
+```
+
+## (v) Test the hypothesis
+
+Hypotheses:
+H0: $\bar\beta_{large} = \bar\beta_{low}$
+H1: $\bar\beta_{large} \neq \bar\beta_{low}$
+
+As there are interaction terms on fare_lg and fare_low, we rewrite the model so their difference is captured as a single coefficient:
+$$\beta_{large}\,\text{fare}_{lg} + \beta_{low}\,\text{fare}_{low} = (\beta_{large} - \beta_{low})\,\text{fare}_{lg} + \beta_{low}\,(\text{fare}_{lg} + \text{fare}_{low}).$$
+Refitting with fare_lg and (fare_lg + fare_low) gives the same fit. Two-sided t-test on the fare_lg coefficient is the test of H0 at alpha = 0.05.
+
+```{r hypothesis-test}
+summary(final_model)$coefficients[c("fare_lg", "fare_low"), ]
+confint(final_model)[c("fare_lg", "fare_low"), ]
+
+# Refit with fare_lg and (fare_lg + fare_low).
+gap_model <- lm(update(formula(final_model), . ~ . - fare_low + I(fare_lg + fare_low)), data = df)
+summary(gap_model)$coefficients["fare_lg", ]
+confint(gap_model)["fare_lg", ]
+
+final_slopes <- data.frame(
+  quantity = c("Dominant carrier's fare", "Lowest-fare carrier's fare", "Difference (dominant - lowest)"),
+  estimate = c(coef(final_model)["fare_lg"], coef(final_model)["fare_low"], coef(gap_model)["fare_lg"]),
+  ci_lower = c(confint(final_model)["fare_lg", 1], confint(final_model)["fare_low", 1], confint(gap_model)["fare_lg", 1]),
+  ci_upper = c(confint(final_model)["fare_lg", 2], confint(final_model)["fare_low", 2], confint(gap_model)["fare_lg", 2]),
+  p_value = c(summary(final_model)$coefficients["fare_lg", "Pr(>|t|)"],
+              summary(final_model)$coefficients["fare_low", "Pr(>|t|)"],
+              summary(gap_model)$coefficients["fare_lg", "Pr(>|t|)"]),
+  row.names = NULL
+)
+print(final_slopes, digits = 4)
+```
+
+Holding the other variables fixed:
+- Every \$1 higher dominant fare goes with a \$0.29 higher residual fare on average (95% CI 0.1989 to 0.3794)
+- Every \$1 higher lowest fare goes with a \$0.40 higher residual fare (95% CI 0.2705 to 0.5198)
+- The difference is -0.1060 (95% CI -0.2886 to 0.0766), p = 0.25 > 0.05
+
+We do not reject H0 at the 5% level. Using 2026 Q1 data, no clear evidence that residual carriers follow one anchor fare more than the other, although the point estimate indicates toward the lowest-fare slightly.
+
+Repeat the same test under every candidate model from model selection.
+
+```{r gap-by-model}
+# The same test of H0 under every candidate model
+gap_by_model <- data.frame()
+for (m in names(forms)) {
+  gap_fit <- lm(update(forms[[m]], . ~ . - fare_low + I(fare_lg + fare_low)), data = df)
+  gap_by_model <- rbind(gap_by_model, data.frame(
+    model = m,
+    estimate = coef(gap_fit)["fare_lg"],
+    ci_lower = confint(gap_fit)["fare_lg", 1],
+    ci_upper = confint(gap_fit)["fare_lg", 2],
+    p_value = summary(gap_fit)$coefficients["fare_lg", "Pr(>|t|)"],
+    CV_RMSE = cv_rmse[[m]],
+    row.names = NULL
+  ))
+}
+print(gap_by_model, digits = 3)
+```
+
+The gap is significant only in models D and E. CV and F-test both show that the slopes differ by carrier.
+
+Look at the slope by carrier:
+```{r slopes-by-carrier}
+form_by_group <- fare_res ~ fare_lg + fare_low + log_miles + I(log_miles^2) + log_pass + large_ms + lf_ms + lg_carrier + low_type + fare_lg:lg_carrier + fare_low:low_type + hub_NewYorkCity + hub_Denver + hub_Chicago + hub_LosAngeles + hub_DallasFortWorth + hub_LasVegas + hub_Miami + hub_Orlando + hub_Washington + hub_Atlanta + hub_Houston + hub_Phoenix
+
+# Slope on the dominant carrier's fare for each dominant carrier
+lg_slopes <- data.frame()
+for (g in levels(df$lg_carrier)) {
+  df_g <- df
+  df_g$lg_carrier <- relevel(df_g$lg_carrier, ref = g)
+  fit_g <- lm(form_by_group, data = df_g)
+  lg_slopes <- rbind(lg_slopes, data.frame(
+    group = g,
+    n_markets = sum(df$lg_carrier == g),
+    estimate = coef(fit_g)["fare_lg"],
+    ci_lower = confint(fit_g)["fare_lg", 1],
+    ci_upper = confint(fit_g)["fare_lg", 2],
+    p_value = summary(fit_g)$coefficients["fare_lg", "Pr(>|t|)"],
+    row.names = NULL
+  ))
+}
+print(lg_slopes, digits = 3)
+
+# Slope on the lowest fare for each type of lowest-fare carrier
+low_slopes <- data.frame()
+for (g in levels(df$low_type)) {
+  df_g <- df
+  df_g$low_type <- relevel(df_g$low_type, ref = g)
+  fit_g <- lm(form_by_group, data = df_g)
+  low_slopes <- rbind(low_slopes, data.frame(
+    group = g,
+    n_markets = sum(df$low_type == g),
+    estimate = coef(fit_g)["fare_low"],
+    ci_lower = confint(fit_g)["fare_low", 1],
+    ci_upper = confint(fit_g)["fare_low", 2],
+    p_value = summary(fit_g)$coefficients["fare_low", "Pr(>|t|)"],
+    row.names = NULL
+  ))
+}
+print(low_slopes, digits = 3)
+```
+
+```{r figure-2a}
+blue <- "#2a78d6"
+orange <- "#eb6834"
+dominant_names <- c(DL = "Delta", AA = "American", UA = "United", WN = "Southwest", AS = "Alaska", Other = "Other")
+lowest_names <- c(Legacy = "Legacy", LCC = "Low-cost", ULCC = "Ultra-low-cost")
+
+slope_data <- rbind(
+  data.frame(label = "All markets, dominant fare", anchor = "Dominant carrier's fare",
+             estimate = final_slopes[1, "estimate"], lower = final_slopes[1, "ci_lower"], upper = final_slopes[1, "ci_upper"], average = TRUE),
+  data.frame(label = paste0(dominant_names[lg_slopes$group], " dominant [", lg_slopes$n_markets, "]"),
+             anchor = "Dominant carrier's fare", estimate = lg_slopes$estimate,
+             lower = lg_slopes$ci_lower, upper = lg_slopes$ci_upper, average = FALSE),
+  data.frame(label = "All markets, lowest fare", anchor = "Lowest fare",
+             estimate = final_slopes[2, "estimate"], lower = final_slopes[2, "ci_lower"], upper = final_slopes[2, "ci_upper"], average = TRUE),
+  data.frame(label = paste0(lowest_names[low_slopes$group], " lowest [", low_slopes$n_markets, "]"),
+             anchor = "Lowest fare", estimate = low_slopes$estimate,
+             lower = low_slopes$ci_lower, upper = low_slopes$ci_upper, average = FALSE)
+)
+slope_data$label <- factor(slope_data$label, levels = rev(slope_data$label))
+
+fig2a <- ggplot(slope_data, aes(estimate, label, color = anchor)) +
+  geom_vline(xintercept = 0, color = "grey60", linewidth = 0.3) +
+  geom_errorbarh(aes(xmin = lower, xmax = upper), height = 0, linewidth = 0.6) +
+  geom_point(aes(shape = average), size = 2.4) +
+  scale_color_manual(values = c("Dominant carrier's fare" = blue, "Lowest fare" = orange), name = NULL) +
+  scale_shape_manual(values = c(`TRUE` = 18, `FALSE` = 16), guide = "none") +
+  labs(title = "(a) Slope on each anchor fare", x = "Residual fare change per $1 of anchor fare", y = NULL) +
+  theme_minimal(base_size = 9) +
+  theme(legend.position = "none", panel.grid.minor = element_blank(), panel.grid.major.y = element_blank(),
+        plot.title = element_text(face = "bold"), plot.title.position = "plot")
+fig2a
+```
+The slopes depend strongly on the carrier:
+Dominant fare: the residual fare tracks it most where United (0.48), Southwest (0.35) or American (0.34) dominates. It hardly tracks it where Delta and Alaska dominate.
+Lowest fare: the residual fare tracks it most when the lowest-fare carrier is ULCC (0.52). 0.34 for LCC and 0.24 for legacy.
+
+## (vi) Check the analysis and assess sensitivity
+
+```{r diagnostic-plots}
+par(mfrow = c(2, 2))
+plot(final_model)
+par(mfrow = c(1, 1))
+```
+
+Residuals vs fitted: no curve left
+Q-Q plot: residuals are close to normal, with a slightly heavy upper tail
+Scale-location: the spread is slightly wider for the few markets with fitted fares above \$400
+Residuals vs leverage: no market comes near a Cook's distance 0.5
+
+```{r correlated-errors}
+# Markets that share an endpoint city may have correlated errors
+df$resid <- residuals(final_model)
+next_cities <- names(city_counts)[13:24]
+city_resid <- data.frame()
+for (city in next_cities) {
+  in_city <- df$city1 == city | df$city2 == city
+  city_resid <- rbind(city_resid, data.frame(city = sub(" \\(Metropolitan Area\\)", "", city),
+                                             resid = df$resid[in_city]))
+}
+
+ggplot(city_resid, aes(reorder(city, resid, median), resid)) +
+  geom_boxplot() +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "firebrick") +
+  coord_flip() +
+  labs(x = NULL, y = "Residual ($)")
+
+# Median residual for each city
+round(sort(tapply(city_resid$resid, city_resid$city, median)), 1)
+```
+Charlotte and New Orleans have median residual fares further from zero than other cities. Markets that share an endpoint city may share unmeasured factors, which would make their errors correlated. We check the next 12 most common cities. So some correlation within cities remains, and our standard errors may be a little too small. If so, the true p-value for H0 would be larger, no change in the conclusion.
+
+```{r unusual-observations}
+n <- nrow(df)
+p <- length(coef(final_model)) - 1
+alpha <- 0.05
+
+# Outliers: jackknife residuals against the Bonferroni cutoff
+cutoff <- qt(1 - alpha / (2 * n), n - p - 2)
+jackknife <- rstudent(final_model)
+
+# Influence: Cook's distance
+cooks <- cooks.distance(final_model)
+
+c(cutoff = cutoff, max_abs_jackknife = max(abs(jackknife)), max_cooks = max(cooks))
+
+# Markets flagged as outliers
+as.data.frame(df[abs(jackknife) > cutoff, c("city1", "city2", "fare_lg", "fare_low", "res_ms", "fare_res")])
+
+# Most influential market
+as.data.frame(df[which.max(cooks), c("city1", "city2", "carrier_lg", "carrier_low", "fare_lg", "fare_low", "fare_res")])
+
+par(mfrow = c(1, 2))
+plot(jackknife, ylab = "Jackknife residual", main = "Outliers")
+abline(h = c(-cutoff, cutoff), lty = 2, col = "firebrick")
+plot(cooks, ylab = "Cook's distance", main = "Influence")
+par(mfrow = c(1, 1))
+```
+
+Outliers: no market exceeds the cutoff. The largest jackknife residual is 3.90 for Aspen–New York: ski market whose residual fare is well above what the model predicts
+Influence: the same market is the most influential, but its Cook's distance is only 0.14 < 1
+
+Keep all markets first, and in the sensitivity analysis we refit without the most influential one.
+
+```{r sensitivity}
+# Another residual-share cutoff and other quarters: prepare each data set exactly like df
+other_labels <- c("Residual share >= 10%", "2025 Q1", "2025 Q3", "2025 Q4")
+other_years <- c(2026, 2025, 2025, 2025)
+other_quarters <- c(1, 1, 3, 4)
+other_cutoffs <- c(0.10, 0.05, 0.05, 0.05)
+other_data <- list()
+for (i in 1:4) {
+  d <- df_all[df_all$Year == other_years[i] & df_all$quarter == other_quarters[i], ]
+  d$res_ms <- 1 - d$large_ms - d$lf_ms
+  d$fare_res <- (d$fare - d$large_ms * d$fare_lg - d$lf_ms * d$fare_low) / d$res_ms
+  d <- d[d$res_ms >= other_cutoffs[i], ]
+  d$lg_carrier <- ifelse(d$carrier_lg %in% c("DL", "AA", "UA", "WN", "AS"), d$carrier_lg, "Other")
+  d$lg_carrier <- factor(d$lg_carrier, levels = c("DL", "AA", "UA", "WN", "AS", "Other"))
+  d$low_type <- NA
+  d$low_type[d$carrier_low %in% legacy] <- "Legacy"
+  d$low_type[d$carrier_low %in% lcc] <- "LCC"
+  d$low_type[d$carrier_low %in% ulcc] <- "ULCC"
+  d$low_type <- factor(d$low_type, levels = c("Legacy", "LCC", "ULCC"))
+  d$log_miles <- log(d$nsmiles)
+  d$log_pass <- log(d$passengers)
+  for (j in 1:12) {
+    d[[hub_names[j]]] <- as.numeric(d$city1 == hub_cities[j] | d$city2 == hub_cities[j])
+  }
+  other_data[[i]] <- d
+}
+
+# Indicators for the next 12 most common cities
+df_next <- df
+for (j in 1:12) {
+  df_next[[paste0("next_city_", j)]] <- as.numeric(df_next$city1 == next_cities[j] | df_next$city2 == next_cities[j])
+}
+form_next <- update(formula(final_model), . ~ . + next_city_1 + next_city_2 + next_city_3 + next_city_4 +
+                      next_city_5 + next_city_6 + next_city_7 + next_city_8 + next_city_9 +
+                      next_city_10 + next_city_11 + next_city_12)
+anova(final_model, lm(form_next, data = df_next))
+
+# Natural cubic spline (3 df) in log distance instead of the quadratic
+form_spline <- update(formula(final_model), . ~ . - log_miles - I(log_miles^2) + ns(log_miles, 3))
+
+sens_labels <- c("Final model (2026 Q1, residual share >= 5%)", "Drop most influential market",
+                 other_labels, "Add next 12 city indicators", "Spline in log distance instead of quadratic")
+sens_data <- c(list(df, df[-which.max(cooks), ]), other_data, list(df_next, df))
+sens_forms <- list(formula(final_model), formula(final_model),
+                   formula(final_model), formula(final_model), formula(final_model), formula(final_model),
+                   form_next, form_spline)
+
+# Refit each check and test H0
+sensitivity_table <- data.frame()
+for (i in 1:length(sens_labels)) {
+  d <- sens_data[[i]]
+
+  # Re-center the airline-group indicators on this data set
+  d$c_AA <- (d$lg_carrier == "AA") - mean(d$lg_carrier == "AA")
+  d$c_UA <- (d$lg_carrier == "UA") - mean(d$lg_carrier == "UA")
+  d$c_WN <- (d$lg_carrier == "WN") - mean(d$lg_carrier == "WN")
+  d$c_AS <- (d$lg_carrier == "AS") - mean(d$lg_carrier == "AS")
+  d$c_Other <- (d$lg_carrier == "Other") - mean(d$lg_carrier == "Other")
+  d$c_LCC <- (d$low_type == "LCC") - mean(d$low_type == "LCC")
+  d$c_ULCC <- (d$low_type == "ULCC") - mean(d$low_type == "ULCC")
+
+  fit <- lm(sens_forms[[i]], data = d)
+  gap_fit <- lm(update(sens_forms[[i]], . ~ . - fare_low + I(fare_lg + fare_low)), data = d)
+
+  sensitivity_table <- rbind(sensitivity_table, data.frame(
+    analysis = sens_labels[i],
+    n = nrow(d),
+    dominant_slope = coef(fit)["fare_lg"],
+    lowest_slope = coef(fit)["fare_low"],
+    difference = coef(gap_fit)["fare_lg"],
+    ci_lower = confint(gap_fit)["fare_lg", 1],
+    ci_upper = confint(gap_fit)["fare_lg", 2],
+    p_value = summary(gap_fit)$coefficients["fare_lg", "Pr(>|t|)"],
+    row.names = NULL
+  ))
+}
+sensitivity_table[, -1] <- round(sensitivity_table[, -1], 3)
+sensitivity_table
+```
+
+```{r figure-2b}
+shown <- c("Spline in log distance instead of quadratic", "Drop most influential market",
+           "Add next 12 city indicators", "Residual share >= 10%", "2025 Q1")
+shown_labels <- c("Spline instead of quadratic", "Drop most influential (Aspen-New York)",
+                  "Add 12 more city indicators", "Residual share at least 10%", "2025 Q1")
+gap_data <- data.frame(label = "Final model H (2026 Q1)", estimate = final_slopes$estimate[3],
+                       lower = final_slopes$ci_lower[3], upper = final_slopes$ci_upper[3])
+for (i in 1:length(shown)) {
+  row <- sensitivity_table[sensitivity_table$analysis == shown[i], ]
+  gap_data <- rbind(gap_data, data.frame(label = shown_labels[i], estimate = row$difference,
+                                         lower = row$ci_lower, upper = row$ci_upper))
+}
+gap_data$final <- gap_data$label == "Final model H (2026 Q1)"
+gap_data$label <- factor(gap_data$label, levels = rev(gap_data$label))
+
+fig2b <- ggplot(gap_data, aes(estimate, label)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey50", linewidth = 0.4) +
+  geom_errorbarh(aes(xmin = lower, xmax = upper, color = final), height = 0, linewidth = 0.6) +
+  geom_point(aes(color = final), size = 2.2) +
+  scale_color_manual(values = c(`TRUE` = "black", `FALSE` = "grey45"), guide = "none") +
+  labs(title = "(b) Gap under other choices", x = "Dominant slope minus lowest slope", y = NULL) +
+  theme_minimal(base_size = 9) +
+  theme(panel.grid.minor = element_blank(), panel.grid.major.y = element_blank(),
+        plot.title = element_text(face = "bold"), plot.title.position = "plot")
+fig2b
+```
+
+The average slope on the lowest fare is larger than the slope on the dominant fare in 7 out of 8 analyses.
+
+Unusual market: dropping the most influential Aspen–New York observation barely changes the difference
+Residual share cutoff: with a 10% cutoff instead of 5%, the gap stays insignificant
+Other quarters: in 2025 Q1, the gap is near zero. In 2025 Q3 and Q4, which are different seasons, it is significant ($-0.41$, p < 0.001, and $-0.26$, p = 0.010). The gap can change with the season.
+Dependence between markets: adding indicators for the next 12 cities improves the fit (F-test p = 1.9 x 10$^{-6}$), implying city effects. But it doesn't change the gap.
+Spline instead of quadratic: a natural cubic spline (3 df) in log distance gives a similar gap

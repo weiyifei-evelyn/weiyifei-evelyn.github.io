@@ -1,0 +1,54 @@
+---
+import { profile } from '../data/profile';
+const sections = [
+  ['about', 'About'], ['experience', 'Experience'], ['projects', 'Projects'],
+  ['built', 'Built'], ['skills', 'Skills'], ['contact', 'Contact'],
+];
+---
+<div class="progress" id="progress" aria-hidden="true"></div>
+<nav class="nav" id="nav" aria-label="Sections">
+  <a href="#top" class="nm">{profile.name}</a>
+  <div class="links">
+    {sections.map(([id, label]) => <a href={`#${id}`} data-section={id}>{label}</a>)}
+    <a href={profile.links.linkedin} class="cv" target="_blank" rel="noopener">LinkedIn ↗</a>
+  </div>
+</nav>
+
+<style>
+  .progress { position: fixed; top: 0; left: 0; height: 2px; width: 100%; background: var(--accent); transform-origin: 0 50%; transform: scaleX(0); z-index: 60; }
+  .nav { position: fixed; top: 0; left: 0; right: 0; z-index: 50; display: flex; justify-content: space-between; align-items: center; padding: 12px 40px;
+         background: rgba(250, 247, 242, .86); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--line);
+         transform: translateY(-100%); transition: transform .35s ease; }
+  .nav.show { transform: none; }
+  .nm { font-family: var(--serif); font-size: 19px; }
+  .links { display: flex; gap: 22px; font-size: 14px; align-items: center; }
+  .links a { color: var(--muted); position: relative; transition: color .2s; }
+  .links a.on, .links a:hover { color: var(--ink); }
+  .links a.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -4px; height: 1.5px; background: var(--accent); }
+  .links .cv { border: 1px solid var(--ink); border-radius: 999px; padding: 5px 14px; color: var(--ink); }
+  .links .cv:hover { background: var(--ink); color: var(--bg); }
+  @media (max-width: 860px) {
+    .nav { padding: 10px 18px; }
+    .links a:not(.cv) { display: none; }
+  }
+</style>
+
+<script>
+  const nav = document.getElementById('nav')!;
+  const bar = document.getElementById('progress')!;
+  const links = [...nav.querySelectorAll<HTMLAnchorElement>('a[data-section]')];
+  const sections = links.map((a) => document.getElementById(a.dataset.section!)!);
+  let ticking = false;
+  function update() {
+    ticking = false;
+    const y = window.scrollY;
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    bar.style.transform = `scaleX(${max > 0 ? y / max : 0})`;
+    nav.classList.toggle('show', y > window.innerHeight * 0.8);
+    let current = -1;
+    sections.forEach((s, i) => { if (s.getBoundingClientRect().top < window.innerHeight * 0.4) current = i; });
+    links.forEach((a, i) => a.classList.toggle('on', i === current));
+  }
+  window.addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(update); } }, { passive: true });
+  update();
+</script>

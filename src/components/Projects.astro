@@ -1,0 +1,139 @@
+---
+import { projects, type Project } from '../data/projects';
+// With a single project, its card spans the row and shows a real-data scatter.
+const wide = projects.length === 1;
+const VW = 320, VH = 190, PAD = 6;
+function plot(pr: NonNullable<Project['preview']>) {
+  const xs = pr.points.map((d) => d[0]), ys = pr.points.map((d) => d[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const sx = (v: number) => PAD + ((v - x0) / (x1 - x0)) * (VW - 2 * PAD);
+  const sy = (v: number) => VH - PAD - ((v - y0) / (y1 - y0)) * (VH - 2 * PAD);
+  const { intercept: a, slope: b } = pr.fit;
+  return {
+    dots: pr.points.map(([x, y]) => [sx(x).toFixed(1), sy(y).toFixed(1)]),
+    line: { x1: sx(x0), y1: sy(a + b * x0), x2: sx(x1), y2: sy(a + b * x1) },
+  };
+}
+---
+<section class="section" id="projects">
+  <div class="inner">
+    <p class="label">Projects <small>hover a card · click to open</small></p>
+    <div class:list={['cards', { one: wide }]}>
+      {projects.map((p, i) => {
+        const sc = wide && p.preview ? plot(p.preview) : null;
+        return (
+          <button class:list={['card', 'reveal', { wide: sc }]} type="button" style={`--d:${i * 0.12}s`} data-slug={p.slug} aria-haspopup="dialog">
+            {!sc && (
+              <svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true">
+                <polyline class="base" points={p.spark} />
+                <polyline class="draw" points={p.spark} />
+              </svg>
+            )}
+            <span class="info">
+              <span class="k">{p.kicker}</span>
+              <span class="t">{p.title}</span>
+              <span class="b">{p.blurb}</span>
+              <span class="tags">{p.tags.map((t) => <span>{t}</span>)}</span>
+              <span class="go">Open summary →</span>
+            </span>
+            {sc && p.preview && (
+              <span class="viz">
+                <svg class="sc" viewBox={`0 0 ${VW} ${VH}`} aria-hidden="true">
+                  <g>{sc.dots.map(([x, y]) => <circle cx={x} cy={y} r="2.3" />)}</g>
+                  <line class="fit" {...sc.line} pathLength="1" />
+                </svg>
+                <span class="cap">{p.preview.points.length} routes · {p.preview.x} (x) vs. {p.preview.y} (y)</span>
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  </div>
+
+  {projects.map((p) => (
+    <dialog class="pop" id={`pop-${p.slug}`} aria-labelledby={`pop-${p.slug}-title`}>
+      <div class="panel">
+        <button class="x" type="button" aria-label="Close">×</button>
+        <p class="k">{p.kicker}</p>
+        <h3 id={`pop-${p.slug}-title`}>{p.title}</h3>
+        <dl class="rows">
+          <div><dt>Question</dt><dd>{p.summary.question}</dd></div>
+          <div><dt>Approach</dt><dd>{p.summary.approach}</dd></div>
+          <div><dt>Result</dt><dd>{p.summary.result}</dd></div>
+        </dl>
+        <div class="acts"><a class="btn primary" href={p.href}>Read the full write-up →</a></div>
+      </div>
+    </dialog>
+  ))}
+</section>
+
+<style>
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .card { text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 22px; cursor: pointer; display: flex; flex-direction: column; min-height: 270px;
+          transition: transform .3s, border-color .3s, box-shadow .3s, opacity .8s ease var(--d, 0s); }
+  .card:hover, .card:focus-visible { transform: translateY(-6px); border-color: var(--accent); box-shadow: 0 16px 36px rgba(var(--accent-rgb), .12); outline: none; }
+  .spark { width: 100%; height: 60px; margin-bottom: 16px; }
+  .info { display: flex; flex-direction: column; flex: 1; }
+  polyline { fill: none; stroke-width: 1.8; vector-effect: non-scaling-stroke; }
+  .base { stroke: var(--line); }
+  /* Reveal the accent line left to right on hover (a dash trick would depend on the card's width). */
+  .draw { stroke: var(--accent); clip-path: inset(0 100% 0 0); transition: clip-path 1.2s ease; }
+  .card:hover .draw, .card:focus-visible .draw { clip-path: inset(0); }
+  .k { font-size: 11.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  .t { font-family: var(--serif); font-weight: 500; font-size: 23px; line-height: 1.2; margin: 6px 0; }
+  .b { font-size: 14px; color: var(--ink-2); flex: 1; }
+  .tags { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .tags span { font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; color: var(--muted); }
+  .go { font-size: 13px; color: var(--accent); margin-top: 12px; opacity: 0; transform: translateX(-6px); transition: opacity .3s, transform .3s; }
+  .card:hover .go, .card:focus-visible .go { opacity: 1; transform: none; }
+
+  /* Single project: one wide card, text on the left and the data on the right. */
+  .cards.one { grid-template-columns: 1fr; }
+  .card.wide { display: grid; grid-template-columns: 1fr 1.05fr; gap: 40px; align-items: center; padding: 30px 32px; min-height: 0; }
+  .wide .t { font-size: 30px; }
+  .wide .b { flex: none; font-size: 15px; max-width: 46ch; }
+  .wide .go { opacity: 1; transform: none; margin-top: 18px; }
+  .viz { display: block; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 14px 14px 10px; }
+  .sc { display: block; width: 100%; height: auto; overflow: visible; }
+  .sc circle { fill: var(--accent); fill-opacity: .2; transition: fill-opacity .4s; }
+  .card:hover .sc circle, .card:focus-visible .sc circle { fill-opacity: .34; }
+  .fit { stroke: var(--accent); stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 1.2s ease; }
+  .card:hover .fit, .card:focus-visible .fit { stroke-dashoffset: 0; }
+  @media (hover: none) { .fit { stroke-dashoffset: 0; } } /* touch screens can't hover, so show the line */
+  .cap { display: block; margin-top: 8px; font-size: 11.5px; color: var(--muted); }
+
+  .pop { border: 0; padding: 0; background: transparent; max-width: none; max-height: none; width: 100%; height: 100%; }
+  .pop::backdrop { background: rgba(250, 247, 242, .6); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  .pop[open] { display: flex; align-items: center; justify-content: center; }
+  .panel { width: min(640px, 92vw); max-height: 90vh; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 18px; padding: 30px 32px; box-shadow: 0 24px 70px rgba(60, 40, 20, .16); position: relative;
+           animation: pop-in .4s cubic-bezier(.2, .7, .2, 1); }
+  @keyframes pop-in { from { opacity: 0; transform: translateY(24px) scale(.96); } }
+  .x { position: absolute; top: 12px; right: 16px; font-size: 22px; color: var(--muted); background: none; border: 0; cursor: pointer; line-height: 1; }
+  .x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+  .panel .k { margin: 0; color: var(--accent); font-weight: 600; }
+  .panel h3 { font-family: var(--serif); font-weight: 500; font-size: 30px; margin: 6px 0 16px; line-height: 1.15; }
+  .rows { margin: 0; }
+  .rows div { display: grid; grid-template-columns: 90px 1fr; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 15px; }
+  dt { color: var(--muted); font-size: 13.5px; padding-top: 2px; }
+  dd { margin: 0; }
+  .acts { margin-top: 20px; }
+  @media (max-width: 860px) {
+    .cards { grid-template-columns: 1fr; }
+    .card.wide { grid-template-columns: 1fr; gap: 22px; padding: 22px; }
+    .wide .t { font-size: 25px; }
+    .rows div { grid-template-columns: 1fr; gap: 2px; }
+    .panel { padding: 26px 22px; }
+  }
+</style>
+
+<script>
+  document.querySelectorAll<HTMLButtonElement>('#projects .card[data-slug]').forEach((card) => {
+    const dialog = document.getElementById(`pop-${card.dataset.slug}`) as HTMLDialogElement;
+    card.addEventListener('click', () => dialog.showModal());
+    dialog.addEventListener('click', (e) => {
+      const t = e.target as HTMLElement;
+      if (t === dialog || t.classList.contains('x')) dialog.close();
+    });
+  });
+</script>
