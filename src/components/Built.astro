@@ -13,7 +13,7 @@ const wide = builtThings.length === 1;
           <div class="shot" aria-hidden="true">
             <div class="win">
               {b.shot
-                ? <Image src={b.shot} alt="" width={560} class="pic" />
+                ? <Image src={b.shot} alt="" width={940} class="pic" />
                 : <><div class="wt">{b.name}</div><div class="r"></div><div class="r s"></div><div class="r"></div><div class="r s"></div></>}
             </div>
           </div>
@@ -52,8 +52,8 @@ const wide = builtThings.length === 1;
   /* Single site: one wide card. */
   .built.one { grid-template-columns: 1fr; }
   .bcard.wide { display: grid; grid-template-columns: 1fr 1fr; }
-  .wide .shot { height: auto; min-height: 280px; }
-  .wide .win { left: 50%; right: auto; width: min(320px, 78%); transform: translateX(-50%); top: 32px; }
+  .wide .shot { height: auto; min-height: 330px; }
+  .wide .win { left: 50%; right: auto; width: min(470px, 88%); transform: translateX(-50%); top: 28px; }
   .wide:hover .win { transform: translate(-50%, -10px); }
   .wide .body { padding: 34px 36px; align-self: center; }
   .wide .name { font-size: 28px; }

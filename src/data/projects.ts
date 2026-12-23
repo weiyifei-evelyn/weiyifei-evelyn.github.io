@@ -75,6 +75,6 @@ export const builtThings = [
     href: 'https://weiyifei-evelyn.github.io/bakerlab/en/',
     blurb: 'A bilingual (中文 / English) baking site. Recipes scale to your pan size, and you can search by what’s in your kitchen. Built with Astro.',
     tags: ['Astro', 'TypeScript', 'Live'],
-    shot: bakerlabShot, // screenshot of a recipe page; leave out to show a drawn placeholder
+    shot: bakerlabShot, // wide desktop screenshot of a recipe page (photo + scaling); leave out to show a drawn placeholder
   },
 ];
